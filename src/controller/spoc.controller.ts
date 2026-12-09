@@ -10,10 +10,12 @@ import { assertLookupIds, assertLookups } from "@/services/lookup.service";
 import { logClientActivity } from "@/services/clientActivity.service";
 import { toNameKey } from "@/utils/names";
 import { notifyUsers } from "@/services/notification.service";
+import { emailUsers, workEmailHtml } from "@/services/email.service";
 import type { PermissionMap } from "@/services/permission.service";
 import { definedOnly, pageMeta, toSkipTake } from "@/utils/pagination";
 import { ApiError, notFound } from "@/utils/httpError";
 import { linkSpocPersons, otherRoles, syncPersonFromSpoc } from "@/services/person.service";
+import { addContacts, mergeSpocs, setContactStatus, spocContacts } from "@/services/spocContact.service";
 import type {
   BulkAssignSpocsInput,
   BulkUpdateSpocsInput,
@@ -286,7 +288,9 @@ export const getSpocById = async (req: Request, res: Response) => {
 
   // the same person's roles at other clients ("Also works with") — only clients this user may see
   const alsoWorksWith = await otherRoles(id, await spocScopeWhere(req.user, req.scope!));
-  res.json({ success: true, data: { ...toSpocResponse(spoc, req.permissions!), alsoWorksWith } });
+  // every email / phone / LinkedIn known for the person (main ones marked)
+  const contacts = await spocContacts(id);
+  res.json({ success: true, data: { ...toSpocResponse(spoc, req.permissions!), alsoWorksWith, contacts } });
 };
 
 // ── POST /spocs — handler must be in the caller's spocs.create scope
@@ -496,6 +500,12 @@ export const assignSpoc = async (req: Request, res: Response) => {
     return s;
   });
 
+  emailUsers([assignToId], `SPOC assigned to you: ${name}`, workEmailHtml({
+    title: `${name} (${spoc.client.name}) is now your SPOC`,
+    lines: [`${`${req.user.firstName} ${req.user.lastName}`.trim()} assigned this SPOC to you.`, ...(reason ? [`Reason: ${reason}`] : [])],
+    link: `/spocs/${id}`,
+    button: "Open the SPOC",
+  }));
   res.json({
     success: true,
     message: "SPOC reassigned",
@@ -612,6 +622,13 @@ export const bulkAssignSpocs = async (req: Request, res: Response) => {
     );
   }
 
+  if (eligible.length)
+    emailUsers([assignToId], `${eligible.length} SPOC${eligible.length === 1 ? "" : "s"} assigned to you`, workEmailHtml({
+      title: `${eligible.length} SPOC${eligible.length === 1 ? " was" : "s were"} assigned to you`,
+      lines: [`${`${req.user.firstName} ${req.user.lastName}`.trim()} assigned them to you.`, ...(reason ? [`Reason: ${reason}`] : [])],
+      link: `/spocs?handlerId=${assignToId}`,
+      button: "See my SPOCs",
+    }));
   res.json({
     success: true,
     message: `${eligible.length} SPOC${eligible.length === 1 ? "" : "s"} reassigned`,
@@ -886,4 +903,55 @@ export const spocIdsFor = async (who: Asker, q: ListSpocsQuery, cap: number) => 
 
 export const spocStats = async (req: Request, res: Response) => {
   res.json({ success: true, data: await computeSpocStats(req, req.validatedQuery as ListSpocsQuery) });
+};
+
+// ── contact list & merge (25 Nov 2026) ───────────────────────────────────────
+
+const spocInScope = async (req: Request, id: string) => {
+  const s = await prisma.clientSpoc.findFirst({ where: { id, ...(await spocScopeWhere(req.user, req.scope!)) }, select: { id: true, tenantId: true, personId: true, clientId: true } });
+  if (!s) throw notFound("SPOC");
+  return s;
+};
+
+// GET /spocs/:id/contacts — every email / phone / LinkedIn known for the person: status, source, where found, isMain
+export const listSpocContacts = async (req: Request, res: Response) => {
+  const s = await spocInScope(req, req.validatedParams.id);
+  res.json({ success: true, data: await spocContacts(s.id) });
+};
+
+// POST /spocs/:id/contacts — add a number / email / LinkedIn (adding is always allowed; nothing is replaced)
+export const addSpocContact = async (req: Request, res: Response) => {
+  const s = await spocInScope(req, req.validatedParams.id);
+  const { kind, value, note } = req.validatedBody as { kind: "EMAIL" | "PHONE" | "LINKEDIN"; value: string; note?: string };
+  await addContacts(prisma, s, [{ kind, value, note }], { source: "MANUAL", userId: req.user.id });
+  // a SPOC with no main value of that kind gets this one
+  const cur = await prisma.clientSpoc.findUniqueOrThrow({ where: { id: s.id }, select: { email: true, phone: true, linkedinUrl: true } });
+  if (kind === "EMAIL" && !cur.email) await prisma.clientSpoc.update({ where: { id: s.id }, data: { email: value.toLowerCase() } });
+  if (kind === "PHONE" && !cur.phone) await prisma.clientSpoc.update({ where: { id: s.id }, data: { phone: value } });
+  if (kind === "LINKEDIN" && !cur.linkedinUrl) await prisma.clientSpoc.update({ where: { id: s.id }, data: { linkedinUrl: value } });
+  await logClientActivity(prisma, { clientId: s.clientId, spocId: s.id, actorId: req.user.id, type: "SPOC_UPDATED", summary: `Added ${kind.toLowerCase()} ${value}` });
+  res.status(201).json({ success: true, data: await spocContacts(s.id) });
+};
+
+// PATCH /spocs/contacts/:contactId — mark good / risky / WRONG (a wrong main value is replaced on the SPOC by the next working one; the SPOC stays active)
+export const updateSpocContact = async (req: Request, res: Response) => {
+  const { contactId } = req.validatedParams as { contactId: string };
+  const c = await prisma.personContact.findUnique({ where: { id: contactId }, select: { personId: true } });
+  if (!c) throw notFound("Contact");
+  // in scope when the caller may see one of the person's SPOCs
+  const one = await prisma.clientSpoc.findFirst({ where: { personId: c.personId, ...(await spocScopeWhere(req.user, req.scope!)) }, select: { id: true } });
+  if (!one) throw notFound("Contact");
+  const { status, note } = req.validatedBody as { status: "UNVERIFIED" | "GOOD" | "RISKY" | "WRONG"; note?: string | null };
+  const r = await setContactStatus(contactId, status, req.user, note);
+  res.json({ success: true, data: { ...r, contacts: await spocContacts(one.id) } });
+};
+
+// POST /spocs/:id/merge — super admin: { dropId } is the same person at the same client; it is merged into :id
+export const mergeSpoc = async (req: Request, res: Response) => {
+  assertSuperAdmin(req.user, "merge SPOCs");
+  const keep = await spocInScope(req, req.validatedParams.id);
+  const { dropId } = req.validatedBody as { dropId: string };
+  await spocInScope(req, dropId);
+  const r = await mergeSpocs(keep.id, dropId, req.user);
+  res.json({ success: true, message: "SPOCs merged", data: r });
 };

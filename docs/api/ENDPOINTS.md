@@ -1,12 +1,13 @@
 # SFJBS CRM API — endpoints
 
-Generated 2026-11-24 06:39 UTC from the code (`npm run docs:api`). **Do not edit by hand.** 236 endpoints.
+Generated 2026-11-28 07:17 UTC from the code (`npm run docs:api`). **Do not edit by hand.** 247 endpoints.
 Read first: [CONVENTIONS.md](./CONVENTIONS.md) (sign-in, response envelope, errors, paging). What changed: [CHANGELOG.md](./CHANGELOG.md).
 
 - [auth](#auth) — 7
 - [me](#me) — 3
 - [website-suggestions](#website-suggestions) — 4
 - [users](#users) — 8
+- [handovers](#handovers) — 5
 - [roles](#roles) — 7
 - [permissions](#permissions) — 2
 - [business-units](#business-units) — 5
@@ -20,7 +21,7 @@ Read first: [CONVENTIONS.md](./CONVENTIONS.md) (sign-in, response envelope, erro
 - [schema-map](#schema-map) — 1
 - [clients](#clients) — 48
 - [csr-agencies](#csr-agencies) — 1
-- [spocs](#spocs) — 11
+- [spocs](#spocs) — 15
 - [notifications](#notifications) — 5
 - [pipeline-steps](#pipeline-steps) — 1
 - [step-runs](#step-runs) — 5
@@ -31,7 +32,7 @@ Read first: [CONVENTIONS.md](./CONVENTIONS.md) (sign-in, response envelope, erro
 - [geo](#geo) — 3
 - [reports](#reports) — 4
 - [search](#search) — 1
-- [ai](#ai) — 30
+- [ai](#ai) — 32
 - [recycle-bin](#recycle-bin) — 4
 - [tickets](#tickets) — 9
 - [platform](#platform) — 13
@@ -246,6 +247,47 @@ Admin reset password
 |---|---|---|---|---|
 | path | `id` | string (uuid) | yes |  |
 | body | `newPassword` | string | yes |  |
+## handovers
+
+### `GET /api/handovers/pending`
+Pending handovers
+*Needs permission `clients.assign`.*
+
+### `GET /api/handovers/receiver/{toUserId}`
+Get receiver
+*Needs permission `clients.assign`.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| path | `toUserId` | string (uuid) | yes |  |
+
+### `POST /api/handovers/items/{itemId}/reverse`
+Post reverse
+*Needs permission `clients.assign`.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| path | `itemId` | string (uuid) | yes |  |
+
+### `GET /api/handovers/{userId}`
+Get holdings
+*Needs permission `clients.assign`.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| path | `userId` | string (uuid) | yes |  |
+
+### `POST /api/handovers/{userId}`
+Post handover
+*Needs permission `clients.assign`.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| path | `userId` | string (uuid) | yes |  |
+| body | `toUserId` | string (uuid) | yes |  |
+| body | `clientIds` | string (uuid)[] |  | default [] |
+| body | `spocIds` | string (uuid)[] |  | default [] |
+| body | `note` | string ≤300 \| null |  |  |
 ## roles
 
 ### `GET /api/roles`
@@ -590,6 +632,8 @@ List clients
 | query | `csrRoleId` | string (uuid)[] |  |  |
 | query | `govtLevel` | "CENTRAL" \| "STATE" \| "DISTRICT" \| "LOCAL"[] |  |  |
 | query | `govtOrgTypeId` | string (uuid)[] |  |  |
+| query | `instituteTypeId` | string (uuid)[] |  |  |
+| query | `naacGrade` | string ≤5[] |  |  |
 | query | `csrFy` | string[] |  |  |
 | query | `entityType` | "COMPANY" \| "GOVERNMENT" \| "INSTITUTION"[] |  |  |
 | query | `industryId` | string (uuid)[] |  |  |
@@ -647,7 +691,7 @@ List clients
 | query | `projectId` | string (uuid)[] |  |  |
 | query | `page` | integer ≤9007199254740991 |  | default 1 |
 | query | `limit` | integer ≤100 |  | default 25 |
-| query | `sortBy` | "name" \| "createdAt" \| "updatedAt" \| "status" \| "csrSpentRs" \| "csrFy" \| "employeeCount" \| "shortName" \| "cin" \| "entityType" \| "industry" \| "category" \| "businessUnit" \| "employeeSize" \| "csrObligation" \| "csrFund" \| "csrUnspent" \| "revenue" \| "netProfit" \| "netWorth" \| "paidUpCapital" \| "authorisedCapital" | yes | default "updatedAt" |
+| query | `sortBy` | "name" \| "createdAt" \| "updatedAt" \| "status" \| "csrSpentRs" \| "csrFy" \| "employeeCount" \| "shortName" \| "cin" \| "entityType" \| "industry" \| "category" \| "businessUnit" \| "employeeSize" \| "naacGrade" \| "yearFounded" \| "csrObligation" \| "csrFund" \| "csrUnspent" \| "revenue" \| "netProfit" \| "netWorth" \| "paidUpCapital" \| "authorisedCapital" | yes | default "updatedAt" |
 | query | `sortDir` | "asc" \| "desc" | yes | default "desc" |
 
 ### `POST /api/clients`
@@ -699,6 +743,8 @@ Client stats
 | query | `csrRoleId` | string (uuid)[] |  |  |
 | query | `govtLevel` | "CENTRAL" \| "STATE" \| "DISTRICT" \| "LOCAL"[] |  |  |
 | query | `govtOrgTypeId` | string (uuid)[] |  |  |
+| query | `instituteTypeId` | string (uuid)[] |  |  |
+| query | `naacGrade` | string ≤5[] |  |  |
 | query | `csrFy` | string[] |  |  |
 | query | `entityType` | "COMPANY" \| "GOVERNMENT" \| "INSTITUTION"[] |  |  |
 | query | `industryId` | string (uuid)[] |  |  |
@@ -756,7 +802,7 @@ Client stats
 | query | `projectId` | string (uuid)[] |  |  |
 | query | `page` | integer ≤9007199254740991 |  | default 1 |
 | query | `limit` | integer ≤100 |  | default 25 |
-| query | `sortBy` | "name" \| "createdAt" \| "updatedAt" \| "status" \| "csrSpentRs" \| "csrFy" \| "employeeCount" \| "shortName" \| "cin" \| "entityType" \| "industry" \| "category" \| "businessUnit" \| "employeeSize" \| "csrObligation" \| "csrFund" \| "csrUnspent" \| "revenue" \| "netProfit" \| "netWorth" \| "paidUpCapital" \| "authorisedCapital" | yes | default "updatedAt" |
+| query | `sortBy` | "name" \| "createdAt" \| "updatedAt" \| "status" \| "csrSpentRs" \| "csrFy" \| "employeeCount" \| "shortName" \| "cin" \| "entityType" \| "industry" \| "category" \| "businessUnit" \| "employeeSize" \| "naacGrade" \| "yearFounded" \| "csrObligation" \| "csrFund" \| "csrUnspent" \| "revenue" \| "netProfit" \| "netWorth" \| "paidUpCapital" \| "authorisedCapital" | yes | default "updatedAt" |
 | query | `sortDir` | "asc" \| "desc" | yes | default "desc" |
 
 ### `GET /api/clients/facets`
@@ -776,6 +822,8 @@ one column's values with client counts (the column-header filters); same filters
 | query | `csrRoleId` | string (uuid)[] |  |  |
 | query | `govtLevel` | "CENTRAL" \| "STATE" \| "DISTRICT" \| "LOCAL"[] |  |  |
 | query | `govtOrgTypeId` | string (uuid)[] |  |  |
+| query | `instituteTypeId` | string (uuid)[] |  |  |
+| query | `naacGrade` | string ≤5[] |  |  |
 | query | `csrFy` | string[] |  |  |
 | query | `entityType` | "COMPANY" \| "GOVERNMENT" \| "INSTITUTION"[] |  |  |
 | query | `industryId` | string (uuid)[] |  |  |
@@ -833,9 +881,9 @@ one column's values with client counts (the column-header filters); same filters
 | query | `projectId` | string (uuid)[] |  |  |
 | query | `page` | integer ≤9007199254740991 |  | default 1 |
 | query | `limit` | integer ≤100 |  | default 25 |
-| query | `sortBy` | "name" \| "createdAt" \| "updatedAt" \| "status" \| "csrSpentRs" \| "csrFy" \| "employeeCount" \| "shortName" \| "cin" \| "entityType" \| "industry" \| "category" \| "businessUnit" \| "employeeSize" \| "csrObligation" \| "csrFund" \| "csrUnspent" \| "revenue" \| "netProfit" \| "netWorth" \| "paidUpCapital" \| "authorisedCapital" | yes | default "updatedAt" |
+| query | `sortBy` | "name" \| "createdAt" \| "updatedAt" \| "status" \| "csrSpentRs" \| "csrFy" \| "employeeCount" \| "shortName" \| "cin" \| "entityType" \| "industry" \| "category" \| "businessUnit" \| "employeeSize" \| "naacGrade" \| "yearFounded" \| "csrObligation" \| "csrFund" \| "csrUnspent" \| "revenue" \| "netProfit" \| "netWorth" \| "paidUpCapital" \| "authorisedCapital" | yes | default "updatedAt" |
 | query | `sortDir` | "asc" \| "desc" | yes | default "desc" |
-| query | `field` | "groupName" \| "ownership" \| "csrRoleId" \| "govtLevel" \| "govtOrgTypeId" \| "status" \| "entityType" \| "industryId" \| "categoryId" \| "employeeSizeId" \| "businessUnitId" \| "serviceLineId" \| "csrFy" \| "createdById" \| "assignedToId" \| "projectId" \| "country" \| "state" \| "city" | yes |  |
+| query | `field` | "groupName" \| "ownership" \| "csrRoleId" \| "govtLevel" \| "govtOrgTypeId" \| "instituteTypeId" \| "naacGrade" \| "status" \| "entityType" \| "industryId" \| "categoryId" \| "employeeSizeId" \| "businessUnitId" \| "serviceLineId" \| "csrFy" \| "createdById" \| "assignedToId" \| "projectId" \| "country" \| "state" \| "city" | yes |  |
 | query | `q` | string ≤100 |  |  |
 
 ### `PATCH /api/clients/bulk-status`
@@ -1520,6 +1568,16 @@ Decide spoc approval
 | body | `decision` | "PENDING" \| "APPROVED" \| "REJECTED" | yes |  |
 | body | `note` | string ≤500 \| null |  |  |
 
+### `PATCH /api/spocs/contacts/{contactId}`
+one email / phone / LinkedIn of a person — before /:id so "contacts" isn't read as an id
+*Needs permission `spocs.update`.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| path | `contactId` | string (uuid) | yes |  |
+| body | `status` | "UNVERIFIED" \| "GOOD" \| "RISKY" \| "WRONG" | yes |  |
+| body | `note` | string ≤500 \| null |  |  |
+
 ### `GET /api/spocs/{id}`
 out of scope = 404, never 403
 *Needs permission `spocs.read`.*
@@ -1576,6 +1634,34 @@ Delete spoc
 | in | field | type | required | notes |
 |---|---|---|---|---|
 | path | `id` | string (uuid) | yes |  |
+
+### `GET /api/spocs/{id}/contacts`
+List spoc contacts
+*Needs permission `spocs.read`.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| path | `id` | string (uuid) | yes |  |
+
+### `POST /api/spocs/{id}/contacts`
+Add spoc contact
+*Needs permission `spocs.update`.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| path | `id` | string (uuid) | yes |  |
+| body | `kind` | "EMAIL" \| "PHONE" \| "LINKEDIN" | yes |  |
+| body | `value` | string ≤300 | yes |  |
+| body | `note` | string ≤500 |  |  |
+
+### `POST /api/spocs/{id}/merge`
+super admin: merge a duplicate row of the same person at the same client into this SPOC
+*Needs permission `spocs.update`.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| path | `id` | string (uuid) | yes |  |
+| body | `dropId` | string (uuid) | yes |  |
 
 ### `PATCH /api/spocs/{id}/assign`
 Assign spoc
@@ -2055,6 +2141,19 @@ Edit spec
 | in | field | type | required | notes |
 |---|---|---|---|---|
 | path | `id` | string (uuid) | yes |  |
+
+### `GET /api/ai/guide/me`
+GUIDE — "Ask Disha", the in-app guide: every signed-in user; own day / week / month limits
+*Signed-in user.*
+
+### `POST /api/ai/guide/ask`
+Ask guide ctrl
+*Signed-in user.*
+
+| in | field | type | required | notes |
+|---|---|---|---|---|
+| body | `question` | string ≤500 | yes |  |
+| body | `page` | string ≤200 |  | default "/" |
 
 ### `GET /api/ai/settings`
 Get settings

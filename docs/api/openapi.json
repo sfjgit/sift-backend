@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "SFJBS CRM API",
-    "version": "2026-11-24",
+    "version": "2026-11-28",
     "description": "Generated from the running crm-core-service router. Conventions (auth, envelope, errors, paging): docs/api/CONVENTIONS.md. Changes: docs/api/CHANGELOG.md."
   },
   "servers": [
@@ -1396,6 +1396,264 @@
                 },
                 "required": [
                   "newPassword"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      }
+    },
+    "/api/handovers/pending": {
+      "get": {
+        "tags": [
+          "handovers"
+        ],
+        "summary": "Pending handovers",
+        "description": "Needs permission `clients.assign`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "clients.assign",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      }
+    },
+    "/api/handovers/receiver/{toUserId}": {
+      "get": {
+        "tags": [
+          "handovers"
+        ],
+        "summary": "Get receiver",
+        "description": "Needs permission `clients.assign`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "clients.assign",
+        "parameters": [
+          {
+            "name": "toUserId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      }
+    },
+    "/api/handovers/items/{itemId}/reverse": {
+      "post": {
+        "tags": [
+          "handovers"
+        ],
+        "summary": "Post reverse",
+        "description": "Needs permission `clients.assign`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "clients.assign",
+        "parameters": [
+          {
+            "name": "itemId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      }
+    },
+    "/api/handovers/{userId}": {
+      "get": {
+        "tags": [
+          "handovers"
+        ],
+        "summary": "Get holdings",
+        "description": "Needs permission `clients.assign`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "clients.assign",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "handovers"
+        ],
+        "summary": "Post handover",
+        "description": "Needs permission `clients.assign`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "clients.assign",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "toUserId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "clientIds": {
+                    "default": [],
+                    "maxItems": 20000,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "spocIds": {
+                    "default": [],
+                    "maxItems": 50000,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    }
+                  },
+                  "note": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 300
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "toUserId"
                 ]
               }
             }
@@ -3710,6 +3968,33 @@
             }
           },
           {
+            "name": "instituteTypeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            }
+          },
+          {
+            "name": "naacGrade",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 5
+              }
+            }
+          },
+          {
             "name": "csrFy",
             "in": "query",
             "required": false,
@@ -4399,6 +4684,8 @@
                 "category",
                 "businessUnit",
                 "employeeSize",
+                "naacGrade",
+                "yearFounded",
                 "csrObligation",
                 "csrFund",
                 "csrUnspent",
@@ -5123,6 +5410,33 @@
             }
           },
           {
+            "name": "instituteTypeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            }
+          },
+          {
+            "name": "naacGrade",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 5
+              }
+            }
+          },
+          {
             "name": "csrFy",
             "in": "query",
             "required": false,
@@ -5812,6 +6126,8 @@
                 "category",
                 "businessUnit",
                 "employeeSize",
+                "naacGrade",
+                "yearFounded",
                 "csrObligation",
                 "csrFund",
                 "csrUnspent",
@@ -6010,6 +6326,33 @@
             }
           },
           {
+            "name": "instituteTypeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            }
+          },
+          {
+            "name": "naacGrade",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 5
+              }
+            }
+          },
+          {
             "name": "csrFy",
             "in": "query",
             "required": false,
@@ -6699,6 +7042,8 @@
                 "category",
                 "businessUnit",
                 "employeeSize",
+                "naacGrade",
+                "yearFounded",
                 "csrObligation",
                 "csrFund",
                 "csrUnspent",
@@ -6735,6 +7080,8 @@
                 "csrRoleId",
                 "govtLevel",
                 "govtOrgTypeId",
+                "instituteTypeId",
+                "naacGrade",
                 "status",
                 "entityType",
                 "industryId",
@@ -12733,6 +13080,85 @@
         }
       }
     },
+    "/api/spocs/contacts/{contactId}": {
+      "patch": {
+        "tags": [
+          "spocs"
+        ],
+        "summary": "one email / phone / LinkedIn of a person — before /:id so \"contacts\" isn't read as an id",
+        "description": "Needs permission `spocs.update`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "spocs.update",
+        "parameters": [
+          {
+            "name": "contactId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "UNVERIFIED",
+                      "GOOD",
+                      "RISKY",
+                      "WRONG"
+                    ]
+                  },
+                  "note": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      }
+    },
     "/api/spocs/{id}": {
       "get": {
         "tags": [
@@ -13222,6 +13648,189 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      }
+    },
+    "/api/spocs/{id}/contacts": {
+      "get": {
+        "tags": [
+          "spocs"
+        ],
+        "summary": "List spoc contacts",
+        "description": "Needs permission `spocs.read`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "spocs.read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "spocs"
+        ],
+        "summary": "Add spoc contact",
+        "description": "Needs permission `spocs.update`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "spocs.update",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "EMAIL",
+                      "PHONE",
+                      "LINKEDIN"
+                    ]
+                  },
+                  "value": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 300
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "required": [
+                  "kind",
+                  "value"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          },
+          "403": {
+            "description": "Missing permission"
+          }
+        }
+      }
+    },
+    "/api/spocs/{id}/merge": {
+      "post": {
+        "tags": [
+          "spocs"
+        ],
+        "summary": "super admin: merge a duplicate row of the same person at the same client into this SPOC",
+        "description": "Needs permission `spocs.update`.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "x-permission": "spocs.update",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "dropId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  }
+                },
+                "required": [
+                  "dropId"
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
@@ -16480,6 +17089,89 @@
         }
       }
     },
+    "/api/ai/guide/me": {
+      "get": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "GUIDE — \"Ask Disha\", the in-app guide: every signed-in user; own day / week / month limits",
+        "description": "Signed-in user.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          }
+        }
+      }
+    },
+    "/api/ai/guide/ask": {
+      "post": {
+        "tags": [
+          "ai"
+        ],
+        "summary": "Ask guide ctrl",
+        "description": "Signed-in user.",
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "question": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 500
+                  },
+                  "page": {
+                    "default": "/",
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "question"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{ success: true, data, meta? }` — see docs/api/CONVENTIONS.md"
+          },
+          "400": {
+            "description": "Validation failed: `{ success: false, message, errors: [{ field, message }] }`"
+          },
+          "401": {
+            "description": "Not signed in / session expired"
+          }
+        }
+      }
+    },
     "/api/ai/settings": {
       "get": {
         "tags": [
@@ -19680,5 +20372,5 @@
       }
     }
   },
-  "x-route-count": 236
+  "x-route-count": 247
 }

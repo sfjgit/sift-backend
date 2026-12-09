@@ -1,6 +1,7 @@
 // File: index.ts
 // Path: src/routes/index.ts
 
+import handoverRoutes from "@/routes/handover.routes";
 import { Router } from "express";
 import authRoutes from "./auth.routes";
 import meRoutes from "./me.routes";
@@ -45,6 +46,7 @@ router.use("/website-suggestions", websiteRoutes);
 
 // org + admin
 router.use("/users", userRoutes);
+router.use("/handovers", handoverRoutes);
 router.use("/roles", roleRoutes);
 router.use("/permissions", permissionRoutes);
 router.use("/business-units", businessUnitRoutes);

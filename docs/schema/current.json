@@ -436,6 +436,18 @@
      }
     },
     {
+     "name": "institutionsByType",
+     "type": "ClientInstitution",
+     "list": true,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "ClientInstitution",
+      "name": "InstituteType"
+     }
+    },
+    {
      "name": "locationsByType",
      "type": "ClientLocation",
      "list": true,
@@ -2605,6 +2617,15 @@
      "default": "false"
     },
     {
+     "name": "isInstitution",
+     "type": "Boolean",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "default": "false"
+    },
+    {
      "name": "legacyCaspaId",
      "type": "Int",
      "list": false,
@@ -2839,6 +2860,17 @@
      }
     },
     {
+     "name": "institution",
+     "type": "ClientInstitution",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "ClientInstitution"
+     }
+    },
+    {
      "name": "govtChildren",
      "type": "ClientGovt",
      "list": true,
@@ -2991,6 +3023,7 @@
     "@@index([tenantId, deletedAt, hasCompany])",
     "@@index([tenantId, deletedAt, isCsr])",
     "@@index([tenantId, deletedAt, isGovt])",
+    "@@index([tenantId, deletedAt, isInstitution])",
     "@@index([name(ops: raw(\"gin_trgm_ops\"))], type: Gin)",
     "@@index([shortName(ops: raw(\"gin_trgm_ops\"))], type: Gin)"
    ],
@@ -4422,6 +4455,17 @@
      "unique": false,
      "relation": {
       "to": "ClientActivity"
+     }
+    },
+    {
+     "name": "contacts",
+     "type": "PersonContact",
+     "list": true,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "PersonContact"
      }
     },
     {
@@ -10860,6 +10904,259 @@
    "doc": "government body (B2G) — tier, type, administrative parent, nodal ministry, procurement"
   },
   {
+   "name": "ClientInstitution",
+   "fields": [
+    {
+     "name": "id",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": true,
+     "unique": false,
+     "default": "uuid()"
+    },
+    {
+     "name": "tenantId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "clientId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": true
+    },
+    {
+     "name": "client",
+     "type": "Client",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "Client",
+      "fields": [
+       "clientId"
+      ],
+      "onDelete": "Cascade"
+     }
+    },
+    {
+     "name": "caspaId",
+     "type": "Int",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "CASPA's B2I institute id — its own number series (clashes with Client.legacyCaspaId of B2B rows)"
+    },
+    {
+     "name": "instituteTypeId",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "INSTITUTE_TYPE lookup: central / state public / state private / deemed / national importance …"
+    },
+    {
+     "name": "instituteType",
+     "type": "Lookup",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "Lookup",
+      "name": "InstituteType",
+      "fields": [
+       "instituteTypeId"
+      ]
+     }
+    },
+    {
+     "name": "typeDetail",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "the type as written in the source (\"State Government University,State\")"
+    },
+    {
+     "name": "affiliatingUniversity",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "aisheCode",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "aicteId",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "AICTE permanent institute id"
+    },
+    {
+     "name": "ugcStatus",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "UGC recognition: 2(f) / 12(B) / Section-III …"
+    },
+    {
+     "name": "accreditations",
+     "type": "String",
+     "list": true,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "default": "[]",
+     "comment": "regulators it is listed with: AICTE, UGC, AISHE …"
+    },
+    {
+     "name": "naacGrade",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "yearFounded",
+     "type": "Int",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "isAutonomous",
+     "type": "Boolean",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "autonomyTill",
+     "type": "DateTime",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "forWomen",
+     "type": "Boolean",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "isMinority",
+     "type": "Boolean",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "programmes",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "levels",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "streams",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "cluster",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "CASPA sales cluster (Cluster_1 …)"
+    },
+    {
+     "name": "setting",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "Urban / Rural"
+    },
+    {
+     "name": "updatedById",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "createdAt",
+     "type": "DateTime",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "default": "now()"
+    },
+    {
+     "name": "updatedAt",
+     "type": "DateTime",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    }
+   ],
+   "constraints": [
+    "@@unique([tenantId, caspaId])",
+    "@@index([instituteTypeId])",
+    "@@index([naacGrade])",
+    "@@index([aisheCode])"
+   ],
+   "doc": "Add-on: an educational institution (university, college, institute) — B2I (24 Nov 2026). Client.isInstitution is kept by a database trigger."
+  },
+  {
    "name": "Person",
    "fields": [
     {
@@ -10954,6 +11251,17 @@
      "relation": {
       "to": "ClientSpoc"
      }
+    },
+    {
+     "name": "contacts",
+     "type": "PersonContact",
+     "list": true,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "PersonContact"
+     }
     }
    ],
    "constraints": [
@@ -10961,6 +11269,365 @@
     "@@index([tenantId, nameKey])"
    ],
    "doc": "a human — stored once; each client they work with is a ClientSpoc row (their role there)"
+  },
+  {
+   "name": "PersonContact",
+   "fields": [
+    {
+     "name": "id",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": true,
+     "unique": false,
+     "default": "uuid()"
+    },
+    {
+     "name": "tenantId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "personId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "person",
+     "type": "Person",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "Person",
+      "fields": [
+       "personId"
+      ],
+      "onDelete": "Cascade"
+     }
+    },
+    {
+     "name": "spocId",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "the SPOC row it was found on (the client it came with); null once that SPOC is deleted"
+    },
+    {
+     "name": "spoc",
+     "type": "ClientSpoc",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "ClientSpoc",
+      "fields": [
+       "spocId"
+      ],
+      "onDelete": "SetNull"
+     }
+    },
+    {
+     "name": "kind",
+     "type": "ContactKind",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "value",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "valueKey",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "comment": "lower-case email / last 10 digits / LinkedIn path — one row per person + kind + key"
+    },
+    {
+     "name": "status",
+     "type": "ContactStatus",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "default": "UNVERIFIED"
+    },
+    {
+     "name": "source",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "SPOC_SOURCE code or engine step it came from (CASPA_IMPORT, APOLLO, MANUAL …)"
+    },
+    {
+     "name": "addedById",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "statusById",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "statusAt",
+     "type": "DateTime",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "note",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "createdAt",
+     "type": "DateTime",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "default": "now()"
+    },
+    {
+     "name": "updatedAt",
+     "type": "DateTime",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    }
+   ],
+   "constraints": [
+    "@@unique([personId, kind, valueKey])",
+    "@@index([tenantId, kind, valueKey])",
+    "@@index([spocId])"
+   ],
+   "doc": "Every email / phone / LinkedIn ever known for a person (25 Nov 2026) — one row each, never lost. Filled by a database trigger from ClientSpoc (any screen, engine or import), plus engines' extra values. ClientSpoc.email / phone stay the SPOC's MAIN ones (screens, filters, the phone app)."
+  },
+  {
+   "name": "Handover",
+   "fields": [
+    {
+     "name": "id",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": true,
+     "unique": false,
+     "default": "uuid()"
+    },
+    {
+     "name": "tenantId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "fromUserId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "comment": "whose work it was (usually someone who left)"
+    },
+    {
+     "name": "toUserId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "comment": "who received it"
+    },
+    {
+     "name": "byUserId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "comment": "who did the transfer (team lead / manager / OE)"
+    },
+    {
+     "name": "note",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "createdAt",
+     "type": "DateTime",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "default": "now()"
+    },
+    {
+     "name": "items",
+     "type": "HandoverItem",
+     "list": true,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "HandoverItem"
+     }
+    }
+   ],
+   "constraints": [
+    "@@index([tenantId, fromUserId])",
+    "@@index([toUserId])"
+   ]
+  },
+  {
+   "name": "HandoverItem",
+   "fields": [
+    {
+     "name": "id",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": true,
+     "unique": false,
+     "default": "uuid()"
+    },
+    {
+     "name": "handoverId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "handover",
+     "type": "Handover",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "relation": {
+      "to": "Handover",
+      "fields": [
+       "handoverId"
+      ],
+      "onDelete": "Cascade"
+     }
+    },
+    {
+     "name": "kind",
+     "type": "HandoverItemKind",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "refId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "comment": "the client / SPOC / task id"
+    },
+    {
+     "name": "clientId",
+     "type": "String",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "comment": "the client it belongs to (grouping, timeline)"
+    },
+    {
+     "name": "receiverHadIt",
+     "type": "Boolean",
+     "list": false,
+     "optional": false,
+     "id": false,
+     "unique": false,
+     "default": "false",
+     "comment": "CLIENT: the receiver was already one of the client's people — nothing was added for them"
+    },
+    {
+     "name": "viaKind",
+     "type": "HandoverItemKind",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false,
+     "comment": "TASK: what it moved with (its SPOC, else its client)"
+    },
+    {
+     "name": "viaRefId",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "reversedAt",
+     "type": "DateTime",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    },
+    {
+     "name": "reversedById",
+     "type": "String",
+     "list": false,
+     "optional": true,
+     "id": false,
+     "unique": false
+    }
+   ],
+   "constraints": [
+    "@@index([handoverId])",
+    "@@index([kind, refId])",
+    "@@index([clientId])"
+   ]
   }
  ],
  "enums": [
@@ -11004,6 +11671,23 @@
     "CONTACT_WRONG",
     "EMAIL_WRONG",
     "BOTH_WRONG"
+   ]
+  },
+  {
+   "name": "ContactKind",
+   "values": [
+    "EMAIL",
+    "PHONE",
+    "LINKEDIN"
+   ]
+  },
+  {
+   "name": "ContactStatus",
+   "values": [
+    "UNVERIFIED",
+    "GOOD",
+    "RISKY",
+    "WRONG"
    ]
   },
   {
@@ -11104,7 +11788,9 @@
     "SPOC_APPROVAL_NEEDED",
     "SYSTEM_ALERT",
     "CLIENT_ASSIGNED",
-    "TICKET_UPDATE"
+    "TICKET_UPDATE",
+    "HANDOVER_NEEDED",
+    "HANDOVER_DONE"
    ]
   },
   {
@@ -11114,7 +11800,8 @@
     "SPOC",
     "STEP_RUN",
     "SYSTEM_ALERT",
-    "TICKET"
+    "TICKET",
+    "USER"
    ]
   },
   {
@@ -11177,7 +11864,8 @@
    "values": [
     "OFF",
     "COMMAND",
-    "CANVAS"
+    "CANVAS",
+    "GUIDE"
    ]
   },
   {
@@ -11185,7 +11873,8 @@
    "values": [
     "COMMAND",
     "CANVAS",
-    "EXPORT"
+    "EXPORT",
+    "GUIDE"
    ]
   },
   {
@@ -11226,6 +11915,14 @@
     "STATE",
     "DISTRICT",
     "LOCAL"
+   ]
+  },
+  {
+   "name": "HandoverItemKind",
+   "values": [
+    "CLIENT",
+    "SPOC",
+    "TASK"
    ]
   }
  ],
@@ -12215,6 +12912,41 @@
    "to": "Client",
    "field": "nodalMinistryId",
    "optional": true,
+   "list": false
+  },
+  {
+   "from": "ClientInstitution",
+   "to": "Client",
+   "field": "clientId",
+   "optional": false,
+   "list": false
+  },
+  {
+   "from": "ClientInstitution",
+   "to": "Lookup",
+   "field": "instituteTypeId",
+   "optional": true,
+   "list": false
+  },
+  {
+   "from": "PersonContact",
+   "to": "Person",
+   "field": "personId",
+   "optional": false,
+   "list": false
+  },
+  {
+   "from": "PersonContact",
+   "to": "ClientSpoc",
+   "field": "spocId",
+   "optional": true,
+   "list": false
+  },
+  {
+   "from": "HandoverItem",
+   "to": "Handover",
+   "field": "handoverId",
+   "optional": false,
    "list": false
   }
  ]

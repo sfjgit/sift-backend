@@ -24,7 +24,7 @@ import { AI_DEFAULTS } from "@/config/aiDefaults";
 import { aiDbHasReadOnlyRole } from "@/config/aiDb";
 import { aiKillSwitchOn, llmConfigured } from "@/services/ai/settings.service";
 
-const MODES = ["COMMAND", "CANVAS", "EXPORT"] as const;
+const MODES = ["COMMAND", "CANVAS", "EXPORT", "GUIDE"] as const;
 const PERIODS = ["DAY", "WEEK", "MONTH"] as const;
 
 export const getSettings = async (req: Request, res: Response) => {

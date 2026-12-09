@@ -13,6 +13,10 @@ import {
   listSpocsQuery,
   spocApprovalBody,
   updateSpocBody,
+  addSpocContactBody,
+  contactIdParams,
+  setContactStatusBody,
+  mergeSpocBody,
 } from "@/validators/client.validators";
 import {
   listSpocs,
@@ -26,6 +30,10 @@ import {
   decideSpocApproval,
   bulkUpdateSpocs,
   toggleSpocKeyAccount,
+  listSpocContacts,
+  addSpocContact,
+  updateSpocContact,
+  mergeSpoc,
 } from "@/controller/spoc.controller";
 
 const router = Router();
@@ -59,8 +67,30 @@ router.post(
   decideSpocApproval,
 );
 
+// one email / phone / LinkedIn of a person — before /:id so "contacts" isn't read as an id
+router.patch(
+  "/contacts/:contactId",
+  authorize("spocs.update"),
+  validate.request({ params: contactIdParams, body: setContactStatusBody }),
+  updateSpocContact,
+);
+
 // out of scope = 404, never 403
 router.get("/:id", read, validate.params(idParams), getSpocById);
+router.get("/:id/contacts", read, validate.params(idParams), listSpocContacts);
+router.post(
+  "/:id/contacts",
+  authorize("spocs.update"),
+  validate.request({ params: idParams, body: addSpocContactBody }),
+  addSpocContact,
+);
+// super admin: merge a duplicate row of the same person at the same client into this SPOC
+router.post(
+  "/:id/merge",
+  authorize("spocs.update"),
+  validate.request({ params: idParams, body: mergeSpocBody }),
+  mergeSpoc,
+);
 router.patch(
   "/:id",
   authorize("spocs.update"),

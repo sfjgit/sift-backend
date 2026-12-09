@@ -65,6 +65,8 @@ const TENANT_MODELS = new Set<string>([
   // a human behind one or more client SPOC roles; a client's company registration (CIN unique per tenant)
   "Person",
   "ClientCompany",
+  // a transfer of one person's work to another (28 Nov 2026)
+  "Handover",
 ]);
 
 // tenantId may be null = platform row every tenant reads (not writes)
@@ -100,6 +102,7 @@ const VIA_PARENT: Record<string, (t: string) => object> = {
   StepRunEvent: (t) => ({ run: { tenantId: t } }),
   TicketAttachment: (t) => ({ ticket: { tenantId: t } }),
   TicketEvent: (t) => ({ ticket: { tenantId: t } }),
+  HandoverItem: (t) => ({ handover: { tenantId: t } }),
 };
 
 const READ_OPS = new Set([

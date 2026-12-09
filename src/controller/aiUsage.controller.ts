@@ -27,7 +27,7 @@ export const usageQuery = z
     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     roleId: z.string().uuid().optional(),
     buId: z.string().uuid().optional(),
-    mode: z.enum(["COMMAND", "CANVAS", "EXPORT"]).optional(),
+    mode: z.enum(["COMMAND", "CANVAS", "EXPORT", "GUIDE"]).optional(),
   })
   .strict();
 
@@ -78,7 +78,7 @@ const quotaTable = async () => {
   });
   const rows = [];
   for (const u of users) {
-    for (const mode of ["COMMAND", "CANVAS", "EXPORT"] as AiUsageMode[]) {
+    for (const mode of ["COMMAND", "CANVAS", "EXPORT", "GUIDE"] as AiUsageMode[]) {
       const month = used.find((x) => x.userId === u.id && x.usageMode === mode)?._count._all ?? 0;
       if (!month) continue;
       const day = today.find((x) => x.userId === u.id && x.usageMode === mode)?._count._all ?? 0;

@@ -21,6 +21,8 @@ export const AI_DEFAULTS = {
     COMMAND: int(process.env.AI_RATE_COMMAND_PER_MIN, 30),
     // a conversation: follow-ups, explain, page commands (most of them free)
     CANVAS: int(process.env.AI_RATE_CANVAS_PER_MIN, 30),
+    // "Ask Disha" — the in-app guide
+    GUIDE: int(process.env.AI_RATE_GUIDE_PER_MIN, 10),
   },
 
   /** prefilled per role by scripts/ai.seed.ts (spec §14.3) */
@@ -28,6 +30,10 @@ export const AI_DEFAULTS = {
     { mode: "COMMAND", period: "DAY", maxCount: 100 },
     { mode: "CANVAS", period: "DAY", maxCount: 20 },
     { mode: "EXPORT", period: "DAY", maxCount: 10 },
+    // the guide: questions cost money — capped per day, week and month (admins change them per role / person)
+    { mode: "GUIDE", period: "DAY", maxCount: 15 },
+    { mode: "GUIDE", period: "WEEK", maxCount: 60 },
+    { mode: "GUIDE", period: "MONTH", maxCount: 200 },
   ] as { mode: AiUsageMode; period: AiQuotaPeriod; maxCount: number | null }[],
 
   monthlyBudgetInr: 5_000,

@@ -8,7 +8,8 @@
 
 import { EmailStatus, Prisma, StepRunStatus, ValidationBand } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
-import { linkSpocPersons } from "@/services/person.service";
+import { linkSpocPersons, phoneKey } from "@/services/person.service";
+import { addContacts, findSameSpoc, type ContactInput } from "@/services/spocContact.service";
 import { loggers } from "@/utils/logger";
 import { logClientActivity } from "@/services/clientActivity.service";
 import { notifyUsers, usersWithPermission } from "@/services/notification.service";
@@ -88,16 +89,12 @@ const saveSpoc = async (ctx: Ctx, s: ResultSpoc): Promise<SpocOutcome> => {
   const nameKey = toNameKey(s.firstName, s.lastName);
   const label = nameOf(s);
 
-  // match: CRM id → email at this client → (client, name). The same email at ANOTHER client is the same
-  // person in another role: a new SPOC row here, linked to that Person (person.service).
+  // match: CRM id → the shared rule (spocContact.service: email → mobile → name without a different
+  // email). The same email at ANOTHER client is the same person in another role: a new SPOC row here,
+  // linked to that Person (person.service).
   let existing =
     (s.id && (await prisma.clientSpoc.findFirst({ where: { id: s.id, clientId: ctx.clientId } }))) || null;
-  if (!existing && email) {
-    existing = await prisma.clientSpoc.findFirst({ where: { email: { equals: email, mode: "insensitive" }, clientId: ctx.clientId } });
-  }
-  existing ??= await prisma.clientSpoc.findFirst({
-    where: { clientId: ctx.clientId, nameKey, isActive: true },
-  });
+  existing ??= await findSameSpoc(prisma, ctx.clientId, { email, phones: [s.phone], nameKey });
 
   // someone else's SPOC stays theirs: not changed by this run, not shown to the runner
   if (existing && !(await prisma.clientSpoc.count({ where: { id: existing.id, ...ctx.mine } }))) {
@@ -140,14 +137,25 @@ const saveSpoc = async (ctx: Ctx, s: ResultSpoc): Promise<SpocOutcome> => {
 
   if (existing) {
     const fill: Record<string, unknown> = {};
+    const extraContacts: ContactInput[] = [];
     for (const f of CONTACT_FIELDS) {
       const v = incoming[f];
       if (blank(v)) continue;
       const cur = (existing as Record<string, unknown>)[f];
       if (blank(cur)) fill[f] = v;
       else if (!same(cur, v)) {
+        // a 2nd phone goes into a free phone slot; any other email / phone / LinkedIn is kept in the
+        // person's contact list — never thrown away
+        const isContact = f === "email" || f === "phone" || f === "linkedinUrl";
+        if (f === "phone") {
+          const slot = (["phone2", "phone3"] as const).find((k) => blank(existing![k]));
+          const known = [existing.phone, existing.phone2, existing.phone3].some((x) => phoneKey(x) && phoneKey(x) === phoneKey(String(v)));
+          if (known) continue;
+          if (slot) { fill[slot] = v; continue; }
+        }
+        if (isContact) extraContacts.push({ kind: f === "email" ? "EMAIL" : f === "phone" ? "PHONE" : "LINKEDIN", value: String(v) });
         ctx.conflicts.push({ spocId: existing.id, name: label, field: f, current: String(cur), proposed: v,
-          source: s.fieldSources?.[f] ?? null });
+          source: s.fieldSources?.[f] ?? null, ...(isContact && { reason: "Kept the main value; the new one is added to the contact list" }) });
       }
     }
     // the unique email may already be someone else's
@@ -181,6 +189,7 @@ const saveSpoc = async (ctx: Ctx, s: ResultSpoc): Promise<SpocOutcome> => {
       ...validation,
       ...review,
     };
+    if (extraContacts.length) await addContacts(prisma, existing, extraContacts, { source: s.fieldSources?.email ?? s.emailSource ?? "ENGINE" });
     if (!Object.keys(data).length) {
       ctx.changes.push({ kind: "spocs", change: "same", id: existing.id, label, sub: existing.designation });
       return "unchanged";

@@ -134,6 +134,9 @@ export const listClientsQuery = z.object({
   csrRoleId: ids,
   govtLevel: csv(z.nativeEnum(GovtLevel)),
   govtOrgTypeId: ids,
+  // institution add-on (B2I)
+  instituteTypeId: ids,
+  naacGrade: csv(z.string().trim().max(5)),
   // latest CSR year ("2024-25"); several = any of them
   csrFy: csv(z.string().trim().regex(/^\d{4}-\d{2}(\d{2})?$/, "Use 2024-2025")),
   entityType: csv(z.nativeEnum(ClientEntityType)),
@@ -200,13 +203,13 @@ export const listClientsQuery = z.object({
   // .catch: an unknown sort from an old link or saved view falls back to the default, not a 400
   // default: last updated first — a run starting / ending counts as an update
   sortBy: z
-    .enum(["name", "createdAt", "updatedAt", "status", "csrSpentRs", "csrFy", "employeeCount", "shortName", "cin", "entityType", "industry", "category", "businessUnit", "employeeSize", ...FIGURE_KEYS])
+    .enum(["name", "createdAt", "updatedAt", "status", "csrSpentRs", "csrFy", "employeeCount", "shortName", "cin", "entityType", "industry", "category", "businessUnit", "employeeSize", "naacGrade", "yearFounded", ...FIGURE_KEYS])
     .catch("updatedAt"),
   sortDir: z.enum(["asc", "desc"]).catch("desc"),
 });
 
 // GET /clients/facets — the values of one column with how many clients have each (other filters applied)
-export const CLIENT_FACETS = ["groupName", "ownership", "csrRoleId", "govtLevel", "govtOrgTypeId", "status", "entityType", "industryId", "categoryId", "employeeSizeId", "businessUnitId", "serviceLineId", "csrFy", "createdById", "assignedToId", "projectId", "country", "state", "city"] as const;
+export const CLIENT_FACETS = ["groupName", "ownership", "csrRoleId", "govtLevel", "govtOrgTypeId", "instituteTypeId", "naacGrade", "status", "entityType", "industryId", "categoryId", "employeeSizeId", "businessUnitId", "serviceLineId", "csrFy", "createdById", "assignedToId", "projectId", "country", "state", "city"] as const;
 // q = only values whose label contains it
 export const clientFacetsQuery = listClientsQuery.extend({ field: z.enum(CLIENT_FACETS), q: z.string().trim().max(100).optional() });
 export type ClientFacetsQuery = z.infer<typeof clientFacetsQuery>;
@@ -606,3 +609,19 @@ export const uploadDocumentBody = z.object({
 
 export type UploadDocumentInput = z.infer<typeof uploadDocumentBody>;
 
+
+// ── SPOC contact list & merge (25 Nov 2026) ─────────────────────────────────
+export const addSpocContactBody = z.object({
+  kind: z.enum(["EMAIL", "PHONE", "LINKEDIN"]),
+  value: z.string().trim().min(3).max(300),
+  note: z.string().trim().max(500).optional(),
+});
+export const contactIdParams = z.object({ contactId: z.string().uuid() });
+export const setContactStatusBody = z.object({
+  status: z.enum(["UNVERIFIED", "GOOD", "RISKY", "WRONG"]),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+export const mergeSpocBody = z.object({
+  /** the duplicate row — its notes, tasks, history and contacts move onto :id; it is deactivated, not deleted */
+  dropId: z.string().uuid(),
+});

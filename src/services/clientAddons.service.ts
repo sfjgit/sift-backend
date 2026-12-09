@@ -21,6 +21,14 @@ export const ADDON_SELECT = {
   hasCompany: true,
   isCsr: true,
   isGovt: true,
+  isInstitution: true,
+  institution: {
+    select: {
+      instituteType: { select: LOOKUP }, typeDetail: true, affiliatingUniversity: true, aisheCode: true, aicteId: true,
+      ugcStatus: true, accreditations: true, naacGrade: true, yearFounded: true, isAutonomous: true, autonomyTill: true,
+      forWomen: true, isMinority: true, programmes: true, levels: true, streams: true, cluster: true, setting: true, updatedAt: true,
+    },
+  },
   company: {
     select: {
       cin: true, ownership: true, companyClass: true, yearOfIncorporation: true,

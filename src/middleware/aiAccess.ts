@@ -20,7 +20,7 @@ import { logAi, type AiOutcome } from "@/services/ai/audit.service";
 import { quotaMessage, quotaState } from "@/services/ai/quota.service";
 import { tag } from "@/docs/meta";
 
-type Mode = "COMMAND" | "CANVAS";
+type Mode = "COMMAND" | "CANVAS" | "GUIDE";
 
 const inputOf = (req: Request) => {
   const b = (req.body ?? {}) as Record<string, unknown>;
@@ -86,7 +86,7 @@ export const aiRateLimit = (mode: Mode) =>
 export const aiQuota = (usageMode: AiUsageMode) => async (req: Request, res: Response, next: NextFunction) => {
   const s = await quotaState(req.user, usageMode);
   if (!s.ok) {
-    const mode: Mode = usageMode === "COMMAND" ? "COMMAND" : "CANVAS";
+    const mode: Mode = usageMode === "COMMAND" ? "COMMAND" : usageMode === "GUIDE" ? "GUIDE" : "CANVAS";
     return reject(req, res, 429, "AI_QUOTA", quotaMessage(usageMode, s), "rejected_quota", mode, usageMode);
   }
   next();

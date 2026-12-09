@@ -24,6 +24,7 @@ import {
 } from "@/controller/aiSettings.controller";
 import { exportUsage, getUsage } from "@/controller/aiUsage.controller";
 import * as threads from "@/controller/aiThread.controller";
+import { askGuideCtrl, guideAskBody, guideMe } from "@/controller/aiGuide.controller";
 
 const router = Router();
 router.use(authenticateUser);
@@ -56,6 +57,10 @@ router.get("/threads/:id", aiAccess("CANVAS"), validate.params(idParams), thread
 router.patch("/threads/:id", aiAccess("CANVAS"), validate.params(idParams), threads.patch);
 router.put("/threads/:id/spec", aiAccess("CANVAS"), aiRateLimit("CANVAS"), validate.params(idParams), threads.editSpec);
 router.delete("/threads/:id", aiAccess("CANVAS"), validate.params(idParams), threads.remove);
+
+// GUIDE — "Ask Disha", the in-app guide: every signed-in user; own day / week / month limits
+router.get("/guide/me", guideMe);
+router.post("/guide/ask", aiRateLimit("GUIDE"), validate.body(guideAskBody), aiQuota("GUIDE"), askGuideCtrl);
 
 // settings (never reachable through the AI itself)
 const manage = authorize("ai_assistant.settings_manage");

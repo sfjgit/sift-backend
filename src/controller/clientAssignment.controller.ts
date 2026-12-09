@@ -11,6 +11,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { clientScopeWhere, resolveScopeUserIds } from "@/services/scope.service";
 import { logClientActivity } from "@/services/clientActivity.service";
+import { emailUsers, workEmailHtml } from "@/services/email.service";
 import { notifyUsers } from "@/services/notification.service";
 import { ApiError, notFound } from "@/utils/httpError";
 import type { BulkAssignInput, SetAssignmentsInput } from "@/validators/client.validators";
@@ -81,7 +82,7 @@ const applyAssignment = async (
       referenceType: "CLIENT",
     });
   }
-  return { added: toAdd.length, removed: toEnd.length };
+  return { added: toAdd.length, removed: toEnd.length, addedIds: toAdd };
 };
 
 const namesOf = async (ids: string[]) => {
@@ -125,7 +126,14 @@ export const setClientAssignments = async (req: Request, res: Response) => {
   const result = await prisma.$transaction((tx) =>
     applyAssignment(tx, req, client, body.userIds, remove, body.note ?? null, names),
   );
-  res.json({ success: true, message: "Assignment saved", data: result });
+  if (result.addedIds.length)
+    emailUsers(result.addedIds, `${client.name} was assigned to you`, workEmailHtml({
+      title: `${client.name} is now yours`,
+      lines: [`${nameOf(req.user)} assigned this client to you.`, ...(body.note ? [`Note: ${body.note}`] : [])],
+      link: `/clients/${client.id}`,
+      button: "Open the client",
+    }));
+  res.json({ success: true, message: "Assignment saved", data: { added: result.added, removed: result.removed } });
 };
 
 // ── POST /clients/assign — many clients at once (add / remove / replace)
@@ -145,6 +153,7 @@ export const bulkAssignClients = async (req: Request, res: Response) => {
 
   let added = 0;
   let removed = 0;
+  const gotBy = new Map<string, number>(); // person → clients they got (one email each)
   for (const c of clients) {
     const r = await prisma.$transaction((tx) => {
       const current = c.assignments.map((a) => a.userId);
@@ -154,7 +163,15 @@ export const bulkAssignClients = async (req: Request, res: Response) => {
     });
     added += r.added;
     removed += r.removed;
+    for (const u of r.addedIds) gotBy.set(u, (gotBy.get(u) ?? 0) + 1);
   }
+  for (const [u, n] of gotBy)
+    emailUsers([u], n === 1 ? "A client was assigned to you" : `${n} clients were assigned to you`, workEmailHtml({
+      title: n === 1 ? "A client was assigned to you" : `${n} clients were assigned to you`,
+      lines: [`${nameOf(req.user)} assigned ${n === 1 ? "a client" : `${n} clients`} to you.`, ...(body.note ? [`Note: ${body.note}`] : [])],
+      link: "/clients?assignedToId=" + u,
+      button: "See my clients",
+    }));
   res.json({
     success: true,
     message: `${clients.length} client(s) updated`,

@@ -11,6 +11,7 @@ import { getReportingLineIds, userScopeWhere } from "@/services/scope.service";
 import { buildOrgTree, visibleUserIds } from "@/services/org.service";
 import { logAuthEvent } from "@/services/authLog.service";
 import { sendMail } from "@/utils/mailer";
+import { announceLeaver } from "@/services/handover.service";
 import { getUserPermissionMap } from "@/services/permission.service";
 import { forbidden, grantScope } from "@/services/grant.service";
 import { definedOnly, pageMeta, toSkipTake } from "@/utils/pagination";
@@ -309,11 +310,13 @@ export const toggleUser = async (req: Request, res: Response) => {
   ]);
 
   await logAuthEvent(id, isActive ? "ACCOUNT_REACTIVATED" : "ACCOUNT_DEACTIVATED", req);
+  // left with work on them → their team lead, manager and the user managers are told (bell + email)
+  const holding = isActive ? null : await announceLeaver(req.user, id);
 
   res.json({
     success: true,
     message: `User ${isActive ? "activated" : "deactivated"}`,
-    data: updated,
+    data: { ...updated, ...(holding && { holding }) },
   });
 };
 

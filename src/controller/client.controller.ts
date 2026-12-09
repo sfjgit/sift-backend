@@ -370,6 +370,8 @@ const clientFilterWhere = async (q: ListClientsQuery, me: string): Promise<Prism
   if (any(q.csrRoleId)) and.push({ csr: { csrRoleId: { in: q.csrRoleId! } } });
   if (any(q.govtLevel)) and.push({ govt: { level: { in: q.govtLevel! } } });
   if (any(q.govtOrgTypeId)) and.push({ govt: { orgTypeId: { in: q.govtOrgTypeId! } } });
+  if (any(q.instituteTypeId)) and.push({ institution: { instituteTypeId: { in: q.instituteTypeId! } } });
+  if (any(q.naacGrade)) and.push({ institution: { naacGrade: { in: q.naacGrade! } } });
   if (q.employeeMin !== undefined || q.employeeMax !== undefined)
     and.push({ company: { employeeCount: { ...(q.employeeMin !== undefined && { gte: q.employeeMin }), ...(q.employeeMax !== undefined && { lte: q.employeeMax }) } } });
   for (const f of Object.keys(CLIENT_FIGURES) as ClientFigure[]) {
@@ -553,6 +555,9 @@ export const listClients = async (req: Request, res: Response) => {
             ? [{ isCsr: "desc" }, { csr: { latestSpentRs: { sort: q.sortDir, nulls: "last" } } }, { name: "asc" }]
           : q.sortBy === "cin" || q.sortBy === "employeeCount"
             ? [{ hasCompany: "desc" }, { company: { [q.sortBy]: { sort: q.sortDir, nulls: "last" } } }, { name: "asc" }]
+          : q.sortBy === "naacGrade" || q.sortBy === "yearFounded"
+            // institutions first, then by their value
+            ? [{ isInstitution: "desc" }, { institution: { [q.sortBy]: { sort: q.sortDir, nulls: "last" } } }, { name: "asc" }]
           : q.sortBy === "shortName"
             ? [{ shortName: { sort: q.sortDir, nulls: "last" } }, { name: "asc" }]
             : RELATION_SORT[q.sortBy]
@@ -635,6 +640,7 @@ export const listClients = async (req: Request, res: Response) => {
 // Every other filter (and the user's scope) applies; the column's own filter doesn't, so you can add more values.
 const FACET_FILTER: Record<ClientFacetsQuery["field"], keyof ListClientsQuery> = {
   groupName: "groupName", ownership: "ownership", csrRoleId: "csrRoleId", govtLevel: "govtLevel", govtOrgTypeId: "govtOrgTypeId",
+  instituteTypeId: "instituteTypeId", naacGrade: "naacGrade",
   status: "status", entityType: "entityType", industryId: "industryId", categoryId: "categoryId",
   employeeSizeId: "employeeSizeId", businessUnitId: "businessUnitId", serviceLineId: "serviceLineId",
   csrFy: "csrFy", createdById: "createdById", assignedToId: "assignedToId", projectId: "projectId",
@@ -656,6 +662,12 @@ export const clientFacets = async (req: Request, res: Response) => {
     const g = await prisma.clientServiceLine.groupBy({ by: ["serviceLineId"], where: { client: where }, _count: true });
     counts = g.map((r) => ({ value: r.serviceLineId, count: r._count }));
     counts.push({ value: null, count: await prisma.client.count({ where: { AND: [where, { serviceLines: { none: {} } }] } }) });
+  } else if (field === "instituteTypeId" || field === "naacGrade") {
+    // institution fields: count on the matching clients' institution rows
+    const rows = await prisma.clientInstitution.findMany({ where: { client: where }, select: { instituteTypeId: true, naacGrade: true } });
+    const m = new Map<string | null, number>();
+    for (const r of rows) { const v = field === "naacGrade" ? r.naacGrade : r.instituteTypeId; m.set(v, (m.get(v) ?? 0) + 1); }
+    counts = [...m].map(([value, count]) => ({ value, count }));
   } else if (["ownership", "csrRoleId", "govtLevel", "govtOrgTypeId", "industryId", "categoryId", "employeeSizeId", "groupName", "csrFy"].includes(field)) {
     // add-on fields: count per value on the matching clients' add-on rows
     // (company fields count only companies; CSR fields only CSR clients — the add-on rows)
@@ -706,7 +718,7 @@ export const clientFacets = async (req: Request, res: Response) => {
   // labels for ids
   const ids = counts.map((c) => c.value).filter((v): v is string => !!v);
   const labels = new Map<string, string>();
-  if (field === "industryId" || field === "categoryId" || field === "employeeSizeId" || field === "projectId" || field === "csrRoleId" || field === "govtOrgTypeId")
+  if (field === "industryId" || field === "categoryId" || field === "employeeSizeId" || field === "projectId" || field === "csrRoleId" || field === "govtOrgTypeId" || field === "instituteTypeId")
     for (const l of await prisma.lookup.findMany({ where: { id: { in: ids } }, select: { id: true, label: true } })) labels.set(l.id, l.label);
   if (field === "businessUnitId")
     for (const b of await prisma.businessUnit.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })) labels.set(b.id, b.name);

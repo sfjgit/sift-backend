@@ -107,7 +107,7 @@ export const quotaState = async (user: Pick<AuthUser, "id" | "roleId"> & { isSup
 };
 
 const PERIOD_WORD: Record<AiQuotaPeriod, string> = { DAY: "today", WEEK: "this week", MONTH: "this month" };
-const MODE_WORD: Record<AiUsageMode, string> = { COMMAND: "command", CANVAS: "canvas", EXPORT: "export" };
+const MODE_WORD: Record<AiUsageMode, string> = { COMMAND: "command", CANVAS: "canvas", EXPORT: "export", GUIDE: "guide (Ask Disha)" };
 
 /** fixed message at the limit (spec §14.5) */
 export const quotaMessage = (mode: AiUsageMode, s: QuotaState) => {
