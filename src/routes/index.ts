@@ -36,6 +36,7 @@ import websiteRoutes from "./website.routes";
 import aiRoutes from "./ai.routes";
 import recycleRoutes from "./recycle.routes";
 import ticketRoutes from "./ticket.routes";
+import { keyAccountRouter, meetingRouter } from "./meeting.routes";
 import { docsEnabled, docsRouter } from "@/docs/docs.routes";
 
 const router = Router();
@@ -72,6 +73,9 @@ router.use("/integrations", integrationRoutes);
 router.use("/system-alerts", alertRoutes);
 router.use("/run-quotas", runQuotaRoutes);
 router.use("/geo", geoRoutes);
+// meetings + key accounts across every client (the web's Meetings and Key accounts pages)
+router.use("/meetings", meetingRouter);
+router.use("/key-accounts", keyAccountRouter);
 router.use("/reports", reportRoutes);
 router.use("/search", searchRoutes);
 

@@ -28,6 +28,8 @@ export const LOOKUP_TYPES = [
   // client add-ons (21 Nov 2026)
   "CSR_ROLE",
   "GOVT_ORG_TYPE",
+  // what a meeting was about (10 Dec 2026) — was 23 hard-coded strings in meeting.controller
+  "MEETING_CATEGORY",
 ] as const;
 
 export type LookupType = (typeof LOOKUP_TYPES)[number];
@@ -124,4 +126,34 @@ export const DEFAULT_LOOKUPS: Partial<Record<LookupType, DefaultLookup[]>> = {
   ],
   // Schedule VII activities — CSR programme sectors
   PROGRAM_SECTOR: [...SCHEDULE_VII_SECTORS.map(({ code, label }) => ({ code, label })), OTHER_SECTOR],
+  // what a meeting was about. These were 23 strings hard-coded in meeting.controller.ts,
+  // carried over from CASPA's dropdown as-is — one of them ("B2G_Skilling -") had no offering
+  // after the dash at all. They are a pick list like every other pick list, so they live here:
+  // an admin renames, reorders or retires one in Admin → Lookups without a release.
+  // Legacy text values are mapped onto these codes by migration 20261210100000.
+  MEETING_CATEGORY: [
+    { code: "ENT_CSR", label: "Enterprise · CSR" },
+    { code: "ENT_KAAS", label: "Enterprise · KaaS" },
+    { code: "ENT_OEM", label: "Enterprise · OEM" },
+    { code: "ENT_TAAS", label: "Enterprise · TaaS" },
+    { code: "B2I_KAAS_STUDENTS", label: "B2I · KaaS (students)" },
+    { code: "B2I_OEM", label: "B2I · OEM" },
+    { code: "B2I_FACULTY_DEPLOYMENT", label: "B2I · Faculty deployment" },
+    { code: "B2I_FACULTY_TRAINING", label: "B2I · Faculty training" },
+    { code: "B2I_CSR", label: "B2I · CSR" },
+    { code: "B2G_SKILLING_CPSU", label: "B2G Skilling · CPSU scheme training" },
+    { code: "B2G_SKILLING_SPSU", label: "B2G Skilling · SPSU scheme training" },
+    { code: "B2G_SKILLING_OEM", label: "B2G Skilling · OEM" },
+    { code: "B2G_SKILLING_TAAS", label: "B2G Skilling · TaaS" },
+    { code: "B2G_SKILLING_CSR", label: "B2G Skilling · CSR" },
+    { code: "B2G_SKILLING_OTHER", label: "B2G Skilling · Other" },
+    { code: "B2G_PSU_KAAS", label: "B2G PSU · KaaS" },
+    { code: "B2G_PSU_OEM", label: "B2G PSU · OEM" },
+    { code: "B2G_PSU_TAAS", label: "B2G PSU · TaaS" },
+    { code: "B2G_PSU_CSR", label: "B2G PSU · CSR" },
+    { code: "GLOBAL_KAAS", label: "Global · KaaS" },
+    { code: "GLOBAL_OEM", label: "Global · OEM" },
+    { code: "GLOBAL_TAAS", label: "Global · TaaS" },
+    { code: "GLOBAL_CSR", label: "Global · CSR" },
+  ],
 };

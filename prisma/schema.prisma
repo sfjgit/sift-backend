@@ -288,6 +288,7 @@ model Lookup {
   spocsByRevenueBand      ClientSpoc[]             @relation("SpocRevenueBand")
   documentsByType         ClientDocument[]         @relation("DocumentType")
   csrProgramSectors       ClientCsrProgramSector[] @relation("CsrProgramSector")
+  meetingsByCategory      MeetingDetail[]          @relation("MeetingCategory")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1025,6 +1026,11 @@ model MeetingDetail {
 
   mode                 String? // virtual | offline
   link                 String?
+  /// Revenue this meeting brought in. Was free text in CASPA ("5 lakhs", "5L", "TBD"), so it
+  /// could never be added up — the whole point of the field. A number since 10 Dec 2026;
+  /// `revenueGenerated` below mirrors it as text until the phone app moves across.
+  revenueAmountRs      Decimal?  @db.Decimal(16, 2)
+  /// @deprecated use revenueAmountRs — written in step with it, read by the phone app only
   revenueGenerated     String?
   attendeeCount        Int?
   /**
@@ -1057,6 +1063,12 @@ model MeetingDetail {
    */
   salesUserId          String?
   salesUser            User?     @relation("MeetingSalesUser", fields: [salesUserId], references: [id])
+  /// What the meeting was about — a pick list an admin owns (Lookup MEETING_CATEGORY).
+  /// It used to be 23 strings hard-coded in meeting.controller.ts, straight out of CASPA's
+  /// dropdown, one of them ("B2G_Skilling -") with nothing after the dash.
+  categoryId           String?
+  categoryRef          Lookup?   @relation("MeetingCategory", fields: [categoryId], references: [id])
+  /// @deprecated use categoryId — written in step with it, read by the phone app only
   category             String?
   notes                String?
   mouShared            Boolean?
@@ -1081,6 +1093,7 @@ model MeetingDetail {
   updatedAt DateTime @updatedAt
 
   @@index([approvalStatus])
+  @@index([categoryId])
 }
 
 /**
