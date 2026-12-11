@@ -160,6 +160,70 @@ enum OutreachStatus {
   BOUNCED
 }
 
+// ── lead qualification + campaigns (11 Dec 2026) ─────────────────────────────
+// CASPA's MQL / SQL / Call Priority / WhatsApp layer, rebuilt as proper tables.
+// n8n (Chetan) RUNS campaigns; it is not the source of truth. We hold the campaign, expose the
+// audience for n8n to send, and ingest the PROVIDER's webhooks (delivered / opened / replied).
+
+/// a SPOC's place in the funnel. NONE → MQL (marketing qualified) → SQL (sales qualified)
+enum LeadStage {
+  NONE
+  MQL
+  SQL
+}
+
+enum CampaignChannel {
+  EMAIL
+  WHATSAPP
+}
+
+/// which mail in the sequence: the fresh one, then follow-ups 1..5 (CASPA's Fresh + FU1–FU5)
+enum CampaignStage {
+  FRESH
+  FU1
+  FU2
+  FU3
+  FU4
+  FU5
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED // handed to n8n, waiting for its run time
+  RUNNING // n8n is sending
+  PAUSED
+  DONE
+  CANCELLED
+}
+
+/// one recipient's furthest-reached state. The provider's webhooks move it forward.
+enum RecipientStatus {
+  PENDING // in the audience, not yet sent
+  QUEUED // n8n accepted it
+  SENT
+  DELIVERED
+  OPENED
+  CLICKED
+  REPLIED
+  BOUNCED
+  FAILED
+  UNSUBSCRIBED
+}
+
+/// every raw event the provider reports, kept as a trail (a recipient can open many times)
+enum MessageEventType {
+  QUEUED
+  SENT
+  DELIVERED
+  OPENED
+  CLICKED
+  REPLIED
+  BOUNCED
+  FAILED
+  UNSUBSCRIBED
+  COMPLAINED
+}
+
 enum NotificationType {
   SPOC_ASSIGNED
   NOTE_ADDED
@@ -247,8 +311,11 @@ model Tenant {
   csrAgencies   CsrAgency[]
   workTasks     WorkTask[]
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  campaigns           Campaign[]
+  weeklyReviews       WeeklyReview[]
+  spocReleaseRequests SpocReleaseRequest[]
 
   @@index([status])
 }
@@ -313,7 +380,8 @@ model BusinessUnit {
   clientSpocs ClientSpoc[]
   clients     Client[]
 
-  createdAt DateTime @default(now())
+  createdAt     DateTime       @default(now())
+  weeklyReviews WeeklyReview[]
 
   @@unique([tenantId, name])
   @@unique([tenantId, code])
@@ -476,8 +544,14 @@ model User {
   savedViews  SavedView[] @relation("UserSavedViews")
   faqsCreated Faq[]       @relation("FaqCreatedBy")
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  campaignsCreated    Campaign[]           @relation("CampaignCreatedBy")
+  spocLeadStageSet    ClientSpoc[]         @relation("SpocLeadStageBy")
+  weeklyReviews       WeeklyReview[]       @relation("WeeklyReviewUser")
+  spocReleasesRaised  SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
+  spocReleasesOwned   SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
+  spocReleasesDecided SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
 
   @@unique([tenantId, employeeId])
   @@unique([tenantId, legacyCaspaId])
@@ -892,10 +966,21 @@ model ClientSpoc {
   dataFlagAt       DateTime?
   keyAccountUserId String? // one holder; others see it locked
   keyAccountUser   User?         @relation("SpocKeyAccount", fields: [keyAccountUserId], references: [id])
-  projectIds       String[]      @default([])
-  projectSetById   String?
-  projectSetBy     User?         @relation("SpocProjectSetBy", fields: [projectSetById], references: [id])
-  projectSetAt     DateTime?
+
+  // lead qualification (CASPA MQL / SQL / Call Priority). A SPOC moves NONE → MQL → SQL.
+  leadStage      LeadStage @default(NONE)
+  leadStageAt    DateTime?
+  leadStageById  String?
+  leadStageBy    User?     @relation("SpocLeadStageBy", fields: [leadStageById], references: [id])
+  // "call them today" — set by a person, or by n8n after a reply / open on a campaign
+  callPriority   Boolean   @default(false)
+  callPriorityAt DateTime?
+
+  campaignRecipients CampaignRecipient[]
+  projectIds         String[]            @default([])
+  projectSetById     String?
+  projectSetBy       User?               @relation("SpocProjectSetBy", fields: [projectSetById], references: [id])
+  projectSetAt       DateTime?
 
   legacyCaspaId Int?
 
@@ -911,8 +996,9 @@ model ClientSpoc {
   outreachPacks OutreachPack[]
   stepRuns      StepRun[]              @relation("StepRunSpoc")
 
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  releaseRequests SpocReleaseRequest[]
 
   @@unique([tenantId, legacyCaspaId])
   @@index([tenantId, email])
@@ -929,6 +1015,8 @@ model ClientSpoc {
   @@index([approvalStatus])
   @@index([dataFlag])
   @@index([keyAccountUserId])
+  @@index([tenantId, leadStage])
+  @@index([tenantId, callPriority])
   // SPOC + global search
   @@index([firstName(ops: raw("gin_trgm_ops"))], type: Gin)
   @@index([lastName(ops: raw("gin_trgm_ops"))], type: Gin)
@@ -2275,6 +2363,210 @@ model PersonContact {
   @@unique([personId, kind, valueKey])
   @@index([tenantId, kind, valueKey])
   @@index([spocId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CAMPAIGNS (11 Dec 2026) — a batch of one message to many SPOCs on one channel.
+// We OWN this; n8n runs it and the provider reports back. See docs/N8N_CAMPAIGN_API.md.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Campaign {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  name    String
+  channel CampaignChannel @default(EMAIL)
+  stage   CampaignStage   @default(FRESH)
+  status  CampaignStatus  @default(DRAFT)
+
+  /// the saved SPOC filter this campaign sends to — same shape as the SPOC list filters.
+  /// The audience is resolved from it when n8n asks, so it is always current.
+  audience Json
+
+  /// email subject (null for WhatsApp); body is the template, with {{firstName}} etc.
+  subject String?
+  body    String
+
+  scheduledAt     DateTime? // when n8n should run it
+  dispatchedAt    DateTime? // when n8n reported it sent
+  dispatchedCount Int       @default(0)
+
+  createdById String
+  createdBy   User   @relation("CampaignCreatedBy", fields: [createdById], references: [id])
+
+  recipients CampaignRecipient[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, status])
+  @@index([tenantId, channel, stage])
+}
+
+model CampaignRecipient {
+  id         String   @id @default(uuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  spocId   String
+  spoc     ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  clientId String
+
+  /// where it actually went — snapshotted, because a SPOC's email can change later
+  email String?
+  phone String?
+
+  status RecipientStatus @default(PENDING)
+
+  /// the id the provider (SendGrid / WhatsApp) returns — the key its webhooks come back on
+  providerMessageId String?
+
+  queuedAt    DateTime?
+  sentAt      DateTime?
+  deliveredAt DateTime?
+  openedAt    DateTime?
+  repliedAt   DateTime?
+  lastEventAt DateTime?
+
+  events MessageEvent[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([campaignId, spocId])
+  @@index([campaignId, status])
+  @@index([providerMessageId])
+  @@index([spocId])
+}
+
+model MessageEvent {
+  id          String            @id @default(uuid())
+  recipientId String
+  recipient   CampaignRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  type MessageEventType
+  at   DateTime         @default(now())
+  /// the raw provider payload, kept so nothing is lost if we add a field later
+  raw  Json?
+
+  @@index([recipientId, at])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SPOC RELEASE / TAKEOVER REQUESTS (11 Dec 2026) — CASPA approve_spocs.php.
+// A handler asks to give up a SPOC (RELEASE) or to claim someone else's (TAKEOVER); a lead
+// decides. This is the request-driven sibling of a manual reassign on the Assignments page.
+// Because our handlerId is required (a SPOC always has an owner), an approved RELEASE hands the
+// SPOC to the deciding lead, who redistributes it; a TAKEOVER hands it to the requester.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum SpocReleaseKind {
+  RELEASE // I own it and want to give it up
+  TAKEOVER // someone else owns it and I want it
+}
+
+enum SpocReleaseStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model SpocReleaseRequest {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  spocId String
+  spoc   ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+
+  kind SpocReleaseKind
+
+  requestedById  String
+  requestedBy    User   @relation("SpocReleaseRequestedBy", fields: [requestedById], references: [id])
+  /// who owned it when the request was raised (the person being asked, on a TAKEOVER)
+  currentOwnerId String
+  currentOwner   User   @relation("SpocReleaseCurrentOwner", fields: [currentOwnerId], references: [id])
+
+  reason String
+
+  status       SpocReleaseStatus @default(PENDING)
+  decidedById  String?
+  decidedBy    User?             @relation("SpocReleaseDecidedBy", fields: [decidedById], references: [id])
+  decidedAt    DateTime?
+  decisionNote String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, status])
+  @@index([spocId])
+  @@index([requestedById])
+  @@index([currentOwnerId, status])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// WEEKLY PLAN & REVIEW (11 Dec 2026) — CASPA meeting_review_form.php (tbl_meeting_review).
+// One row per salesperson, per business unit, per ISO week: what they DID this week and what
+// they PLAN next week. CASPA gated editing by day of week (no Sunday, step 2 Thu–Sun only);
+// that workflow cruft is dropped — a week simply locks once it is past.
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum WeeklyReviewStatus {
+  DRAFT
+  SUBMITTED
+}
+
+model WeeklyReview {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  userId String
+  user   User   @relation("WeeklyReviewUser", fields: [userId], references: [id])
+
+  businessUnitId String
+  businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
+
+  /// the week this is for — ISO week number and its year (so weeks sort and group cleanly)
+  year Int
+  week Int
+
+  // ── this week, done ──
+  virtualMeetings     Int     @default(0)
+  inpersonMeetings    Int     @default(0)
+  emailsPlanned       Int     @default(0)
+  dataGrabbing        Int     @default(0)
+  proposalSubmittedNo Int     @default(0)
+  proposalSubmittedRs Decimal @default(0) @db.Decimal(16, 2)
+  proposalClosedNo    Int     @default(0)
+  proposalClosedRs    Decimal @default(0) @db.Decimal(16, 2)
+
+  // ── next week, planned ──
+  nextVirtualMeetings  Int     @default(0)
+  nextInpersonMeetings Int     @default(0)
+  nextEmailsPlanned    Int     @default(0)
+  nextDataGrabbing     Int     @default(0)
+  nextProposalSubmitNo Int     @default(0)
+  nextProposalSubmitRs Decimal @default(0) @db.Decimal(16, 2)
+  nextProposalCloseNo  Int     @default(0)
+  nextProposalCloseRs  Decimal @default(0) @db.Decimal(16, 2)
+
+  /// the same metrics split per service line: { "<serviceLineId>": { virtualMeetings, … } }
+  serviceLineData Json?
+  remarks         String?
+  /// CASPA's "closing questions" / "sales discipline" free-text sections
+  closingNotes    Json?
+
+  status WeeklyReviewStatus @default(DRAFT)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, userId, year, week, businessUnitId])
+  @@index([tenantId, year, week])
+  @@index([userId, year, week])
+  @@index([businessUnitId, year, week])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -74,6 +74,12 @@ const SPOC_SELECT = {
   dataFlagAt: true,
   dataFlagBy: { select: PERSON },
   keyAccountUser: { select: PERSON },
+  // lead qualification (MQL / SQL / Call Priority)
+  leadStage: true,
+  leadStageAt: true,
+  leadStageBy: { select: PERSON },
+  callPriority: true,
+  callPriorityAt: true,
   projectIds: true,
   projectSetAt: true,
   projectSetBy: { select: PERSON },
@@ -90,6 +96,8 @@ const SPOC_SELECT = {
   decisionAuthority: { select: LOOKUP },
   orgType: { select: LOOKUP },
   revenueBand: { select: LOOKUP },
+  // how many campaign messages this SPOC has had (CASPA's "WhatsApp Msgs" column)
+  _count: { select: { campaignRecipients: true } },
 } as const satisfies Prisma.ClientSpocSelect;
 
 // field names as people say them, for the timeline ("Updated mobile 2, city")
@@ -264,6 +272,8 @@ const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.Clie
         ...(q.validationBand?.length && { validationBand: { in: q.validationBand } }),
         ...(q.approvalStatus?.length && { approvalStatus: { in: q.approvalStatus } }),
         ...(q.reviewFlag !== undefined && { reviewFlag: q.reviewFlag }),
+        ...(q.leadStage?.length && { leadStage: { in: q.leadStage } }),
+        ...(q.callPriority !== undefined && { callPriority: q.callPriority }),
         ...(q.keyAccount === "me" && { keyAccountUserId: req.user.id }),
         ...(q.keyAccount === "any" && { keyAccountUserId: { not: null } }),
         ...(q.keyAccount === "none" && { keyAccountUserId: null }),

@@ -39,6 +39,9 @@ import ticketRoutes from "./ticket.routes";
 import { keyAccountRouter, meetingRouter } from "./meeting.routes";
 import dashboardRoutes from "./dashboard.routes";
 import assignmentRoutes from "./assignment.routes";
+import campaignRoutes from "./campaign.routes";
+import weeklyReviewRoutes from "./weeklyReview.routes";
+import spocReleaseRoutes from "./spocRelease.routes";
 import { docsEnabled, docsRouter } from "@/docs/docs.routes";
 
 const router = Router();
@@ -80,6 +83,12 @@ router.use("/geo", geoRoutes);
 router.use("/dashboard", dashboardRoutes);
 // who works which client / owns which SPOC (a state); handovers are the event — see above
 router.use("/assignments", assignmentRoutes);
+// campaigns (we own them; n8n runs them via /svc/campaigns/*)
+router.use("/campaigns", campaignRoutes);
+// weekly plan & review (sales discipline — CASPA meeting_review_form.php)
+router.use("/weekly-review", weeklyReviewRoutes);
+// SPOC release / takeover requests (CASPA approve_spocs.php)
+router.use("/spoc-releases", spocReleaseRoutes);
 router.use("/meetings", meetingRouter);
 router.use("/key-accounts", keyAccountRouter);
 router.use("/reports", reportRoutes);

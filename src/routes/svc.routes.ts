@@ -5,6 +5,7 @@
 
 import { Router } from "express";
 import { authenticateService, requireServiceScope, runTenantOfStepRun } from "@/middleware/serviceAuth";
+import { svcAudience, svcDispatched, svcWebhook } from "@/controller/svcCampaign.controller";
 import { validate, idParams } from "@/validators/validator";
 import { svcEventBody, svcResultsBody } from "@/validators/svc.validators";
 import { getRunInput, postRunEvent, postRunResults } from "@/controller/svc.controller";
@@ -31,5 +32,11 @@ router.post(
   validate.request({ params: idParams, body: svcResultsBody }),
   postRunResults,
 );
+
+// ── campaigns: n8n pulls the audience and confirms the dispatch; the provider reports by webhook
+router.get("/campaigns/:id/audience", requireServiceScope("campaigns:read"), svcAudience);
+router.post("/campaigns/:id/dispatched", requireServiceScope("campaigns:write"), svcDispatched);
+// the email / WhatsApp provider's events — :channel is "email" | "whatsapp" (for logging/routing)
+router.post("/webhooks/:channel", requireServiceScope("campaigns:write"), svcWebhook);
 
 export default router;
