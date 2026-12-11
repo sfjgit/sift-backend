@@ -421,6 +421,12 @@ export const listSpocsQuery = z.object({
   // Several of either are ANDed: has=email,phone is CASPA's "Has email & mobile".
   missing: csv(z.enum(SPOC_GAPS)),
   has: csv(z.enum(SPOC_HAS)),
+  // lead funnel (MQL / SQL / Call Priority)
+  leadStage: csv(z.enum(["NONE", "MQL", "SQL"])),
+  callPriority: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
   // people sharing an address with somebody else — CASPA's "Duplicate email" chip
   duplicateEmail: z
     .enum(["true", "false"])

@@ -1,0 +1,32 @@
+// File: campaign.routes.ts
+// Path: src/routes/campaign.routes.ts
+//
+// Campaigns, people-facing (JWT). n8n and the provider use /svc/campaigns/* instead.
+
+import { Router } from "express";
+import { z } from "zod";
+import { authenticateUser } from "@/middleware/auth";
+import { authorize } from "@/middleware/authorize";
+import { validate } from "@/validators/validator";
+import {
+  audienceCount,
+  campaignBody,
+  campaignListQuery,
+  campaignPatchBody,
+  createCampaign,
+  getCampaign,
+  listCampaigns,
+  updateCampaign,
+} from "@/controller/campaign.controller";
+
+const router = Router();
+router.use(authenticateUser);
+const idParams = z.object({ id: z.string().uuid() });
+
+router.get("/", authorize("outreach.read"), validate.query(campaignListQuery), listCampaigns);
+router.post("/", authorize("outreach.manage"), validate.body(campaignBody), createCampaign);
+router.get("/:id", authorize("outreach.read"), validate.params(idParams), getCampaign);
+router.patch("/:id", authorize("outreach.manage"), validate.request({ params: idParams, body: campaignPatchBody }), updateCampaign);
+router.get("/:id/audience-count", authorize("outreach.read"), validate.params(idParams), audienceCount);
+
+export default router;

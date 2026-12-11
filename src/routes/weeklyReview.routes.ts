@@ -1,0 +1,28 @@
+// File: weeklyReview.routes.ts
+// Path: src/routes/weeklyReview.routes.ts
+//
+// Weekly Plan & Review (CASPA meeting_review_form.php). Everyone fills their own; a lead reads
+// the team roll-up. Guarded by clients.read (sales staff) — it is a sales discipline tool.
+
+import { Router } from "express";
+import { authenticateUser } from "@/middleware/auth";
+import { authorize } from "@/middleware/authorize";
+import { validate } from "@/validators/validator";
+import {
+  getMyWeek,
+  getTeamWeek,
+  periodQuery,
+  saveWeek,
+  weeklyReviewBody,
+} from "@/controller/weeklyReview.controller";
+
+const router = Router();
+router.use(authenticateUser);
+const read = authorize("clients.read");
+
+router.get("/", read, validate.query(periodQuery), getMyWeek);
+router.put("/", read, validate.body(weeklyReviewBody), saveWeek);
+// the team roll-up is for people who manage others (same scope as handovers / assignments)
+router.get("/team", authorize("clients.assign"), validate.query(periodQuery), getTeamWeek);
+
+export default router;

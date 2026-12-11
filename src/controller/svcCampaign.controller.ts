@@ -1,0 +1,221 @@
+// File: svcCampaign.controller.ts
+// Path: src/controller/svcCampaign.controller.ts
+//
+// The service-key surface for campaigns — what n8n and the email / WhatsApp provider talk to.
+// NOT user JWT: X-Service-Key, same as the pipeline. See docs/N8N_CAMPAIGN_API.md.
+//
+// Three jobs, matching the real flow:
+//   1. n8n PULLS the audience          GET  /svc/campaigns/:id/audience
+//      → we resolve the campaign's filter to live SPOCs, write them as PENDING recipients,
+//        and hand back the list with the merge fields and the body to send.
+//   2. n8n CONFIRMS the dispatch       POST /svc/campaigns/:id/dispatched
+//      → it tells us which recipients it queued, with the provider's message id for each.
+//        That id is how the provider's webhooks find their way back.
+//   3. the PROVIDER reports by webhook  POST /svc/webhooks/:channel
+//      → delivered / opened / clicked / replied / bounced. We append the event and move the
+//        recipient forward. THIS is the source of the stats — n8n never sees them.
+//
+// We are the source of truth. n8n runs; the provider reports; we record.
+
+import { Request, Response } from "express";
+import { z } from "zod";
+import { MessageEventType, Prisma, RecipientStatus } from "@prisma/client";
+import prisma from "@/utils/prisma/client";
+import { ApiError, notFound } from "@/utils/httpError";
+import { runInTenant } from "@/utils/prisma/tenant";
+import { audienceWhere } from "@/controller/campaign.controller";
+
+/** fill {{firstName}} / {{lastName}} / {{client}} in a template */
+const merge = (tpl: string, r: { firstName: string; lastName: string | null; clientName: string }) =>
+  tpl
+    .replace(/\{\{\s*firstName\s*\}\}/g, r.firstName)
+    .replace(/\{\{\s*lastName\s*\}\}/g, r.lastName ?? "")
+    .replace(/\{\{\s*client\s*\}\}/g, r.clientName);
+
+// ── 1. GET /svc/campaigns/:id/audience  (n8n pulls who to send to)
+export const svcAudience = async (req: Request, res: Response) => {
+  const id = String(req.params.id ?? "");
+  // the campaign is looked up without tenant scope (service context), then everything else
+  // runs inside its tenant so the SPOC query is correctly isolated
+  const campaign = await prisma.campaign.findUnique({
+    where: { id },
+    select: { id: true, tenantId: true, channel: true, status: true, subject: true, body: true, audience: true },
+  });
+  if (!campaign) throw notFound("Campaign");
+  if (!["SCHEDULED", "RUNNING", "DRAFT"].includes(campaign.status))
+    throw ApiError(409, `Campaign is ${campaign.status}`, "NOT_SENDABLE");
+
+  const data = await runInTenant(campaign.tenantId, async () => {
+    const spocs = await prisma.clientSpoc.findMany({
+      where: audienceWhere(campaign.audience as Record<string, unknown>, campaign.channel),
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        phone: true,
+        clientId: true,
+        client: { select: { name: true } },
+      },
+      take: 5000,
+    });
+
+    // materialise them as recipients once (unique on campaign+spoc), so a second pull is safe
+    if (spocs.length)
+      await prisma.campaignRecipient.createMany({
+        data: spocs.map((s) => ({
+          campaignId: campaign.id,
+          spocId: s.id,
+          clientId: s.clientId,
+          email: s.email,
+          phone: s.phone,
+          status: "PENDING" as const,
+        })),
+        skipDuplicates: true,
+      });
+
+    // only hand n8n the ones not already sent
+    const recipients = await prisma.campaignRecipient.findMany({
+      where: { campaignId: campaign.id, status: "PENDING" },
+      select: {
+        id: true,
+        email: true,
+        phone: true,
+        spoc: { select: { firstName: true, lastName: true, client: { select: { name: true } } } },
+      },
+    });
+
+    return recipients.map((r) => {
+      const who = {
+        firstName: r.spoc.firstName,
+        lastName: r.spoc.lastName,
+        clientName: r.spoc.client.name,
+      };
+      return {
+        recipientId: r.id,
+        to: campaign.channel === "WHATSAPP" ? r.phone : r.email,
+        subject: campaign.subject ? merge(campaign.subject, who) : null,
+        body: merge(campaign.body, who),
+      };
+    });
+  });
+
+  res.json({ success: true, data: { channel: campaign.channel, count: data.length, recipients: data } });
+};
+
+// ── 2. POST /svc/campaigns/:id/dispatched  (n8n confirms what it queued)
+const dispatchBody = z.object({
+  sent: z
+    .array(z.object({ recipientId: z.string().uuid(), providerMessageId: z.string().max(300).optional() }))
+    .min(1)
+    .max(5000),
+});
+export const svcDispatched = async (req: Request, res: Response) => {
+  const id = String(req.params.id ?? "");
+  const body = dispatchBody.parse(req.body);
+  const campaign = await prisma.campaign.findUnique({ where: { id }, select: { id: true, tenantId: true } });
+  if (!campaign) throw notFound("Campaign");
+
+  const now = new Date();
+  await runInTenant(campaign.tenantId, async () => {
+    for (const s of body.sent) {
+      await prisma.campaignRecipient.updateMany({
+        where: { id: s.recipientId, campaignId: campaign.id },
+        data: {
+          status: "SENT",
+          sentAt: now,
+          lastEventAt: now,
+          ...(s.providerMessageId && { providerMessageId: s.providerMessageId }),
+        },
+      });
+    }
+    await prisma.campaign.update({
+      where: { id: campaign.id },
+      data: {
+        status: "RUNNING",
+        dispatchedAt: now,
+        dispatchedCount: { increment: body.sent.length },
+      },
+    });
+  });
+  res.json({ success: true, data: { marked: body.sent.length } });
+};
+
+// ── 3. POST /svc/webhooks/:channel  (the provider reports — the real stats)
+//
+// A provider posts one or many events. Each names the recipient by the providerMessageId we
+// stored on dispatch (or the recipientId directly, if n8n passed ours through). We append the
+// raw event and advance the recipient's furthest-reached status.
+const EVENT_RANK: Record<MessageEventType, number> = {
+  QUEUED: 0, SENT: 1, DELIVERED: 2, OPENED: 3, CLICKED: 4, REPLIED: 5,
+  BOUNCED: 2, FAILED: 1, UNSUBSCRIBED: 3, COMPLAINED: 3,
+};
+const STATUS_OF: Partial<Record<MessageEventType, RecipientStatus>> = {
+  DELIVERED: "DELIVERED", OPENED: "OPENED", CLICKED: "CLICKED", REPLIED: "REPLIED",
+  BOUNCED: "BOUNCED", FAILED: "FAILED", UNSUBSCRIBED: "UNSUBSCRIBED", SENT: "SENT",
+};
+const webhookBody = z.object({
+  events: z
+    .array(
+      z.object({
+        providerMessageId: z.string().max(300).optional(),
+        recipientId: z.string().uuid().optional(),
+        type: z.nativeEnum(MessageEventType),
+        at: z.coerce.date().optional(),
+        raw: z.any().optional(),
+      }),
+    )
+    .min(1)
+    .max(2000),
+});
+
+export const svcWebhook = async (req: Request, res: Response) => {
+  const body = webhookBody.parse(req.body);
+  let applied = 0;
+  let unmatched = 0;
+
+  for (const e of body.events) {
+    // find the recipient without tenant scope (the provider knows nothing about tenants),
+    // then do the write inside that recipient's tenant
+    const rec = e.recipientId
+      ? await prisma.campaignRecipient.findUnique({
+          where: { id: e.recipientId },
+          select: { id: true, status: true, campaign: { select: { tenantId: true } } },
+        })
+      : e.providerMessageId
+        ? await prisma.campaignRecipient.findFirst({
+            where: { providerMessageId: e.providerMessageId },
+            select: { id: true, status: true, campaign: { select: { tenantId: true } } },
+          })
+        : null;
+    if (!rec) {
+      unmatched += 1;
+      continue;
+    }
+
+    const at = e.at ?? new Date();
+    const tenantId = rec.campaign.tenantId;
+    await runInTenant(tenantId, async () => {
+      await prisma.messageEvent.create({
+        data: { recipientId: rec.id, type: e.type, at, raw: (e.raw ?? undefined) as Prisma.InputJsonValue },
+      });
+      const next = STATUS_OF[e.type];
+      const forward = next && EVENT_RANK[e.type] >= (EVENT_RANK[rec.status as MessageEventType] ?? 0);
+      const stamp: Prisma.CampaignRecipientUpdateInput = { lastEventAt: at };
+      if (e.type === "DELIVERED") stamp.deliveredAt = at;
+      if (e.type === "OPENED") stamp.openedAt = at;
+      if (e.type === "REPLIED") {
+        stamp.repliedAt = at;
+        // a reply is the signal to call them — CASPA's Call Priority
+        stamp.spoc = { update: { callPriority: true, callPriorityAt: at } };
+      }
+      await prisma.campaignRecipient.update({
+        where: { id: rec.id },
+        data: { ...stamp, ...(forward && next ? { status: next } : {}) },
+      });
+    });
+    applied += 1;
+  }
+
+  res.json({ success: true, data: { applied, unmatched } });
+};
