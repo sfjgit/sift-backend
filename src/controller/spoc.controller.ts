@@ -207,9 +207,47 @@ const dataFlagWhere = (picked: ListSpocsQuery["dataFlag"]): Prisma.ClientSpocWhe
 export type Asker = { user: Request["user"]; scope?: Request["scope"] | true | null | undefined };
 const scopeOf = async (who: Asker) => (who.scope === true || who.scope == null ? {} : spocScopeWhere(who.user, who.scope));
 
+/** email / phone / linkedin / designation as the column they actually live in */
+const contactCol = (f: string) => (f === "linkedin" ? "linkedinUrl" : f);
+const isBlank = (f: string): Prisma.ClientSpocWhereInput =>
+  ({ OR: [{ [contactCol(f)]: null }, { [contactCol(f)]: "" }] }) as Prisma.ClientSpocWhereInput;
+const isFilled = (f: string): Prisma.ClientSpocWhereInput =>
+  ({ AND: [{ [contactCol(f)]: { not: null } }, { [contactCol(f)]: { not: "" } }] }) as Prisma.ClientSpocWhereInput;
+
+/**
+ * The SPOC Dashboard's chips — "Missing data", "Has data", "Duplicate email".
+ * They are returned as a LIST, not merged into one object: each can contribute its own AND/OR,
+ * and spreading several of them into a single object would have the last one silently win.
+ * Several of either side are ANDed, so has=email,phone is CASPA's "Has email & mobile".
+ */
+const contactChips = async (q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput[]> => {
+  const out: Prisma.ClientSpocWhereInput[] = [];
+
+  for (const m of q.missing ?? []) {
+    // "any" = at least one way of reaching them is blank
+    if (m === "any") out.push({ OR: [isBlank("email"), isBlank("phone"), isBlank("linkedin")] });
+    else out.push(isBlank(m));
+  }
+  for (const h of q.has ?? []) out.push(isFilled(h));
+
+  if (q.duplicateEmail) {
+    // an address that belongs to more than one SPOC row. Counted across every SPOC, not just
+    // the ones this user may see: an address shared by two people is shared whoever is looking.
+    const dupes = await prisma.clientSpoc.groupBy({
+      by: ["email"],
+      where: { AND: [isFilled("email"), { isActive: true }] },
+      _count: { email: true },
+      having: { email: { _count: { gt: 1 } } },
+    });
+    out.push({ email: { in: dupes.map((d) => d.email).filter((e): e is string => !!e) } });
+  }
+  return out;
+};
+
 const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput> => ({
     AND: [
       await scopeOf(req),
+      ...(await contactChips(q)),
       {
         isActive: q.isActive,
         client: { deletedAt: null },
@@ -218,6 +256,7 @@ const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.Clie
         // phone app's Mine / My team
         ...(q.handledBy === "me" && { handlerId: req.user.id }),
         ...(q.handledBy === "team" && { handlerId: { in: [req.user.id, ...(await getReportingLineIds(req.user.id))] } }),
+        // (the contact chips are applied in contactChips above)
         ...(q.businessUnitId?.length && { businessUnitId: { in: q.businessUnitId } }),
         ...(q.serviceLineId?.length && { serviceLineId: { in: q.serviceLineId } }),
         ...(q.salesStatusId?.length && { salesStatusId: { in: q.salesStatusId } }),

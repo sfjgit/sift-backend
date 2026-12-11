@@ -103,6 +103,10 @@ const ids = csvIds;
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD").optional();
 
 export const CLIENT_GAPS = ["website", "reports", "spocs", "approved", "figures", "outreach"] as const;
+/** the ways we can fail to be able to contact a person — CASPA's "Missing data" chips */
+export const SPOC_GAPS = ["email", "phone", "linkedin", "designation", "any"] as const;
+/** and the other side of the same coin — CASPA's "Has data" chips */
+export const SPOC_HAS = ["email", "phone", "linkedin", "designation"] as const;
 export const STEP_KEYS = ["reports", "report_spocs", "figures", "enrich", "apollo", "validate", "emails"] as const;
 
 /** latest-FY figures the list can sort and range-filter by: list key → [table, column] */
@@ -413,6 +417,15 @@ export const listSpocsQuery = z.object({
   keyAccount: keyAccountFilter,
   projectId: csvIds,
   erp: z.string().trim().max(100).optional(),
+  // the SPOC Dashboard's "Missing data" and "Has data" chips open the list through these.
+  // Several of either are ANDed: has=email,phone is CASPA's "Has email & mobile".
+  missing: csv(z.enum(SPOC_GAPS)),
+  has: csv(z.enum(SPOC_HAS)),
+  // people sharing an address with somebody else — CASPA's "Duplicate email" chip
+  duplicateEmail: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
   isActive: z
     .enum(["true", "false"])
     .transform((v) => v === "true")

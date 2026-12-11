@@ -1,0 +1,32 @@
+// File: dashboard.routes.ts
+// Path: src/routes/dashboard.routes.ts
+//
+// The CEO dashboard's figures — coverage: reach and gaps, no money.
+// One set of endpoints for every slice; which business unit or service line you want is a
+// filter, not a different file (CASPA had six of those, already thousands of lines apart).
+
+import { Router } from "express";
+import { authenticateUser } from "@/middleware/auth";
+import { authorize } from "@/middleware/authorize";
+import { validate } from "@/validators/validator";
+import {
+  coverageByQuery,
+  coverageQuery,
+  coverageReportQuery,
+  getCoverage,
+  getCoverageBy,
+  getCoverageReport,
+} from "@/controller/coverage.controller";
+
+const router = Router();
+router.use(authenticateUser);
+const read = authorize("clients.read");
+
+// the band of figures on top
+router.get("/coverage", read, validate.query(coverageQuery), getCoverage);
+// one breakdown (by category, state, designation, sales status, handler, BU, service line)
+router.get("/coverage/by", read, validate.query(coverageByQuery), getCoverageBy);
+// the coverage matrix — CASPA's Category Report, groupable
+router.get("/coverage/report", read, validate.query(coverageReportQuery), getCoverageReport);
+
+export default router;

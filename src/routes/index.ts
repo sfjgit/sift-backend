@@ -37,6 +37,8 @@ import aiRoutes from "./ai.routes";
 import recycleRoutes from "./recycle.routes";
 import ticketRoutes from "./ticket.routes";
 import { keyAccountRouter, meetingRouter } from "./meeting.routes";
+import dashboardRoutes from "./dashboard.routes";
+import assignmentRoutes from "./assignment.routes";
 import { docsEnabled, docsRouter } from "@/docs/docs.routes";
 
 const router = Router();
@@ -74,6 +76,10 @@ router.use("/system-alerts", alertRoutes);
 router.use("/run-quotas", runQuotaRoutes);
 router.use("/geo", geoRoutes);
 // meetings + key accounts across every client (the web's Meetings and Key accounts pages)
+// CEO dashboard figures (coverage: reach and gaps)
+router.use("/dashboard", dashboardRoutes);
+// who works which client / owns which SPOC (a state); handovers are the event — see above
+router.use("/assignments", assignmentRoutes);
 router.use("/meetings", meetingRouter);
 router.use("/key-accounts", keyAccountRouter);
 router.use("/reports", reportRoutes);
