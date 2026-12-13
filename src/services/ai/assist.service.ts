@@ -49,7 +49,12 @@ export type PageAction =
   /** open the stats view of the current page */
   | { type: "stats" };
 
-export type AssistReply = ThreadReply & { action?: PageAction; proposal?: ActionProposal };
+export type AssistReply = ThreadReply & {
+  action?: PageAction;
+  proposal?: ActionProposal;
+  /** show the person the button rather than describing it (a `data-tour` key) */
+  pointAt?: { target: string; title: string; body: string };
+};
 
 const inCanvasOf = (b: { page: PageContext }) => !!b.page.inCanvas;
 
@@ -692,7 +697,11 @@ export const assist = async (
     // the question was about something the assistant can actually do — say so
     if (ACTION_RE.test(said))
       message += `\n\nI can also do it for you — tell me as an instruction, like "assign this client to Priya".`;
-    const reply: AssistReply = { ...local("explain", message, action), free: g.source === "faq" };
+    const reply: AssistReply = {
+      ...local("explain", message, action),
+      ...(g.pointAt && { pointAt: g.pointAt }),
+      free: g.source === "faq",
+    };
     return g.source === "faq" ? free("guide_faq", reply) : reply;
   }
 

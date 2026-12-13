@@ -10,6 +10,7 @@
 import prisma from "@/utils/prisma/client";
 import type { AuthUser } from "@/types/express";
 import { GUIDE_KNOWLEDGE } from "@/docs/guideKnowledge";
+import { GUIDE_TARGETS, guideTargetList, isGuideTarget, type GuideTarget } from "@/config/guideTargets";
 import { LlmError, llm, type LlmTool } from "@/services/ai/llm.service";
 import { logAi } from "@/services/ai/audit.service";
 import { budgetState, checkBudgetAlerts } from "@/services/ai/cost.service";
@@ -22,6 +23,13 @@ export interface GuideAnswer {
   steps: string[];
   dont: string[];
   links: { label: string; href: string }[];
+  /**
+   * The element to put a spotlight and an arrow on, as a `data-tour` key. Only ever one
+   * of GUIDE_TARGETS — anything else the model names is dropped, because an arrow on the
+   * wrong button is worse than no arrow. The browser skips it when it is not on screen
+   * and the words stand on their own.
+   */
+  pointAt?: { target: GuideTarget; title: string; body: string };
   /** "ai" = the model answered; "faq" = the free search (limit / budget / no AI) */
   source: "ai" | "faq";
   note?: string;
@@ -46,6 +54,15 @@ const ANSWER_TOOL: LlmTool = {
           additionalProperties: false,
         },
       },
+      point_at: {
+        type: "string",
+        description:
+          "Optional. The ONE thing on screen the person should click, as a key from the list of pointable elements. Only use a key from that list, and only when the answer is about clicking something there. Leave it out otherwise.",
+      },
+      point_label: {
+        type: "string",
+        description: "Optional, required when point_at is set: at most 10 words telling them what to do with it, e.g. \"Click here to add a meeting\".",
+      },
     },
     required: ["say", "steps", "dont", "links"],
     additionalProperties: false,
@@ -59,6 +76,11 @@ Never invent pages, buttons or numbers. You cannot see or change any data; you o
 Always answer with the "answer" tool.
 
 ${GUIDE_KNOWLEDGE}
+
+# Pointable elements
+When the answer is "click this", set point_at to ONE key below and write point_label. The app then puts a
+spotlight and an arrow on it. Never invent a key; leave point_at out when none of these is the right thing.
+${guideTargetList()}
 
 # Help center FAQs
 ${faqs || "(none yet)"}`;
@@ -136,9 +158,30 @@ export async function askGuide(user: AuthUser, body: { question: string; page: s
       .filter((l) => l.href.startsWith("/") && !l.href.startsWith("//"))
       .slice(0, 3)
       .map((l) => ({ label: str(l.label, 40) || l.href, href: l.href.slice(0, 120) }));
+    // the pointer: dropped unless it names a real element, so a wrong arrow is impossible
+    const target = i.point_at;
+    // the spotlight covers the screen and kills pointer events everywhere else, so the
+    // bubble has to carry the answer on its own — the written reply is not reachable
+    // behind it. Two sentences of `say`, falling back to what the element is.
+    const sayText = str(i.say, 700);
+    const short = sayText.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ").slice(0, 220);
+    const pointAt = isGuideTarget(target)
+      ? {
+          target,
+          title: str(i.point_label, 60) || "Here",
+          body: short || `This is ${GUIDE_TARGETS[target]}.`,
+        }
+      : undefined;
     await logAi({ user, mode: "GUIDE", usageMode: "GUIDE", input: body.question, tier: "llm", outcome: "success", countsToQuota: true, model: res.model, usage: res.usage, startedAt });
     void checkBudgetAlerts();
-    return { say: str(i.say, 700) || "Here's what I found.", steps: list(i.steps, 6, 200), dont: list(i.dont, 3, 200), links, source: "ai" };
+    return {
+      say: str(i.say, 700) || "Here's what I found.",
+      steps: list(i.steps, 6, 200),
+      dont: list(i.dont, 3, 200),
+      links,
+      ...(pointAt && { pointAt }),
+      source: "ai",
+    };
   } catch (e) {
     const err = e instanceof LlmError ? e : null;
     await logAi({ user, mode: "GUIDE", usageMode: "GUIDE", input: body.question, tier: "llm", outcome: "error", countsToQuota: !!err?.usage, model: err?.model ?? null, usage: err?.usage ?? null, startedAt });
