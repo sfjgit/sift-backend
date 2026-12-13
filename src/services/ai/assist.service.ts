@@ -26,7 +26,9 @@ import { computeClientStats } from "@/controller/client.controller";
 import { resolveCommand } from "@/services/ai/command.service";
 import { askThread, isExplainRequest, isNewThreadRequest, startPresetThread, type ThreadReply } from "@/services/ai/thread.service";
 import { logAi } from "@/services/ai/audit.service";
-import { extractEntities } from "@/services/ai/entities.service";
+import { ambiguous, extractEntities } from "@/services/ai/entities.service";
+import { askGuide } from "@/services/ai/guide.service";
+import { quotaState } from "@/services/ai/quota.service";
 import { definitionAsked } from "@/services/ai/glossary";
 import { ACTION_RE, planAction, type ActionProposal } from "@/services/ai/action.service";
 
@@ -508,31 +510,50 @@ const answerAboutRecord = async (user: AuthUser, perms: PermissionMap, page: Pag
   return null;
 };
 
-// ── which person? ────────────────────────────────────────────────────────────
+// ── which person? ──────────────────────────────────────────────────────────
 
-/** a first name shared by several people ("Rahul") → ask which one, instead of guessing */
+/**
+ * A first name shared by several people ("Rahul") → ask which one, instead of guessing.
+ *
+ * The candidates come from entity extraction, which is the one place that knows a name
+ * is ambiguous — so the command path and the action path ask the same question with the
+ * same wording, and none of them has to query users separately.
+ *
+ * Each option is the ORIGINAL request with the full name put in, so answering is just
+ * sending that sentence: nothing is held on the server between the two turns.
+ */
 const whichPerson = async (prompt: string): Promise<AssistReply | null> => {
-  const words = [...new Set(prompt.match(/\b[A-Za-z]{3,}\b/g) ?? [])];
-  if (!words.length || words.length > 30) return null;
-  const users = await prisma.user.findMany({
-    where: { isActive: true, OR: words.map((w) => ({ firstName: { equals: w, mode: "insensitive" as const } })) },
-    select: { firstName: true, lastName: true },
-    take: 20,
-  });
-  const byFirst = new Map<string, { firstName: string; lastName: string | null }[]>();
-  for (const u of users) byFirst.set(u.firstName.toLowerCase(), [...(byFirst.get(u.firstName.toLowerCase()) ?? []), u]);
-  for (const [first, people] of byFirst) {
-    // two accounts with the very same name can't be told apart by name — nothing useful to ask
-    if (new Set(people.map((p) => nameOf(p).toLowerCase())).size < 2) continue;
-    // the full name was already said → nothing to ask
-    if (people.some((p) => p.lastName && new RegExp(`\\b${first}\\s+${p.lastName.replace(/[^A-Za-z ]/g, "")}\\b`, "i").test(prompt))) continue;
-    const re = new RegExp(`\\b${first}\\b`, "i");
-    return {
-      ...local("clarify", `There are ${people.length} people called ${people[0]!.firstName}. Which one do you mean?`),
-      options: people.slice(0, 4).map((p) => prompt.replace(re, nameOf(p))),
-    };
-  }
-  return null;
+  const { entities } = await extractEntities(prompt);
+  const unclear = ambiguous(entities)[0];
+  if (!unclear?.options) return null;
+  const re = new RegExp(`\\b${unclear.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+  return {
+    ...local("clarify", `There are ${unclear.options.length} people called ${unclear.label}. Which one do you mean?`),
+    options: unclear.options.slice(0, 4).map((o) => prompt.replace(re, o.label)),
+  };
+};
+
+// ── how-to questions ─────────────────────────────────────────────────────────
+
+/**
+ * "how do I assign a client?", "where do I see key accounts?" — a question ABOUT using
+ * the CRM, not an instruction to do something. It has to be tested before the action
+ * branch, because "how do I ASSIGN a client" trips ACTION_RE and would otherwise be
+ * taken as an order to assign something.
+ */
+const HOWTO_RE =
+  /\b(?:how (?:do|can|could|should|would|would) (?:i|we|you)\b|how to\b|how is .{0,30} done\b|what(?:'s| is) the (?:way|process|steps?|procedure) to\b|where (?:do|can|should) (?:i|we)\b|where is\b|where are\b|steps? to\b|teach me\b|guide me\b|show me how\b)/i;
+/** "how many clients", "how much CSR" are figures, not instructions */
+const COUNTING_RE = /\bhow (?:many|much|long|often)\b/i;
+
+export const isHowTo = (said: string) => HOWTO_RE.test(said) && !COUNTING_RE.test(said);
+
+/** a guide answer as one readable message: what to do, then what not to */
+const guideMessage = (g: { say: string; steps: string[]; dont: string[] }) => {
+  const out = [g.say.trim()];
+  if (g.steps.length) out.push(g.steps.map((x, i) => `${i + 1}. ${x}`).join("\n"));
+  if (g.dont.length) out.push(`**Don't:** ${g.dont.join(" · ")}`);
+  return out.filter(Boolean).join("\n\n");
 };
 
 // ── the router ───────────────────────────────────────────────────────────────
@@ -648,6 +669,33 @@ export const assist = async (
   if (!inCanvas && /^(please )?(delete|remove|erase|wipe|purge|destroy)\b/i.test(said) && /\b(clients?|spocs?|contacts?|records?|users?|these|them|this|all)\b/i.test(said))
     return local("rejected", "I don't delete things. Delete it on the page — it goes to the Recycle bin and can be restored any time.");
 
+  // 4b. "how do I …?", "where do I see …?" — a question about USING the CRM, answered by
+  // the guide. Deliberately ahead of the action branch: "how do I assign a client" is a
+  // question, not an order to assign one. Counted under the GUIDE quota, not the canvas's.
+  if (isHowTo(said) && !inCanvas && !body.page.canvasShown) {
+    const q = await quotaState(user, "GUIDE");
+    if (!q.ok) {
+      return local(
+        "clarify",
+        `You have used your how-to questions for the ${String(q.period ?? "day").toLowerCase()}. They reset ${q.resetsAt ? `on ${q.resetsAt.toDateString()}` : "soon"} — in the meantime the Help centre has the same answers.`,
+      );
+    }
+    const g = await askGuide(user, { question: prompt, page: body.page.path });
+    const links = g.links.filter((l) => /^\/[A-Za-z0-9\-_/]*$/.test(l.href));
+    const first = links[0];
+    // one obvious page → offer to open it, so "where is this?" ends up ON the thing
+    const action: PageAction | undefined = first
+      ? { type: "navigate", url: first.href, samePage: first.href === page.path }
+      : undefined;
+    let message = guideMessage(g);
+    if (links.length > 1) message += `\n\n${links.map((l) => `[${l.label}](${l.href})`).join(" · ")}`;
+    // the question was about something the assistant can actually do — say so
+    if (ACTION_RE.test(said))
+      message += `\n\nI can also do it for you — tell me as an instruction, like "assign this client to Priya".`;
+    const reply: AssistReply = { ...local("explain", message, action), free: g.source === "faq" };
+    return g.source === "faq" ? free("guide_faq", reply) : reply;
+  }
+
   // an action ("assign these to Ravi", "mark them as In Discussion"): a proposal to confirm — never done here
   if (ACTION_RE.test(said) && !inCanvas) {
     const who0 = await whichPerson(prompt);
@@ -656,6 +704,14 @@ export const assist = async (
     const plan = await planAction(user, perms, prompt, { kind: kindOf, ...("id" in page && { id: page.id }) }, filters);
     if (plan.kind === "action") return { ...local("action", plan.message), proposal: plan.proposal, free: false };
     if (plan.kind === "clarify") return { ...local("clarify", plan.message), ...(plan.options && { options: plan.options }), free: false };
+    if (plan.kind === "choose") {
+      const re = new RegExp(`\\b${plan.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+      return {
+        ...local("clarify", `There are ${plan.options.length} people called ${plan.name}. Which one do you mean?`),
+        options: plan.options.slice(0, 4).map((o) => prompt.replace(re, o.label)),
+        free: false,
+      };
+    }
     return local(plan.kind, plan.message);
   }
 

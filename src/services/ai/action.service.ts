@@ -20,7 +20,7 @@ import prisma from "@/utils/prisma/client";
 import { listClientsQuery, listSpocsQuery } from "@/validators/client.validators";
 import { clientIdsFor } from "@/controller/client.controller";
 import { spocIdsFor } from "@/controller/spoc.controller";
-import { entityHints, extractEntities, type Entity } from "@/services/ai/entities.service";
+import { ambiguous, entityHints, extractEntities, type Entity } from "@/services/ai/entities.service";
 import { LlmError, llm, type LlmTool } from "@/services/ai/llm.service";
 import { llmConfigured } from "@/services/ai/settings.service";
 import { logAi } from "@/services/ai/audit.service";
@@ -105,6 +105,8 @@ const ids = (s: unknown) => (typeof s === "string" ? s.split(",").map((x) => x.t
 export type PlanResult =
   | { kind: "action"; proposal: ActionProposal; message: string }
   | { kind: "clarify"; message: string; options?: string[] }
+  /** the name matched several people — pick one, then the request is re-asked in full */
+  | { kind: "choose"; message: string; name: string; options: { value: string; label: string }[] }
   | { kind: "rejected"; message: string }
   | { kind: "error"; message: string };
 
@@ -122,6 +124,13 @@ export const planAction = async (
   if (!llmConfigured()) return { kind: "error", message: "The AI isn't set up yet (no API key)." };
 
   const ex = await extractEntities(prompt);
+
+  // "assign this to Ajay" with two Ajays: ask first. Before the LLM, so a question
+  // we cannot answer never costs anything, and nothing is assigned to a guess.
+  const unclear = ambiguous(ex.entities)[0];
+  if (unclear)
+    return { kind: "choose", message: `Which ${unclear.label}?`, name: unclear.label, options: unclear.options! };
+
   let answer;
   try {
     answer = await llm().call({
