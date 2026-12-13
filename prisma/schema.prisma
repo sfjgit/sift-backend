@@ -316,6 +316,7 @@ model Tenant {
   campaigns           Campaign[]
   weeklyReviews       WeeklyReview[]
   spocReleaseRequests SpocReleaseRequest[]
+  campaignTemplates   CampaignTemplate[]
 
   @@index([status])
 }
@@ -544,14 +545,15 @@ model User {
   savedViews  SavedView[] @relation("UserSavedViews")
   faqsCreated Faq[]       @relation("FaqCreatedBy")
 
-  createdAt           DateTime             @default(now())
-  updatedAt           DateTime             @updatedAt
-  campaignsCreated    Campaign[]           @relation("CampaignCreatedBy")
-  spocLeadStageSet    ClientSpoc[]         @relation("SpocLeadStageBy")
-  weeklyReviews       WeeklyReview[]       @relation("WeeklyReviewUser")
-  spocReleasesRaised  SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
-  spocReleasesOwned   SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
-  spocReleasesDecided SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+  campaignsCreated         Campaign[]           @relation("CampaignCreatedBy")
+  spocLeadStageSet         ClientSpoc[]         @relation("SpocLeadStageBy")
+  weeklyReviews            WeeklyReview[]       @relation("WeeklyReviewUser")
+  spocReleasesRaised       SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
+  spocReleasesOwned        SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
+  spocReleasesDecided      SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
+  campaignTemplatesCreated CampaignTemplate[]   @relation("CampaignTemplateCreatedBy")
 
   @@unique([tenantId, employeeId])
   @@unique([tenantId, legacyCaspaId])
@@ -2377,31 +2379,87 @@ model Campaign {
 
   name    String
   channel CampaignChannel @default(EMAIL)
-  stage   CampaignStage   @default(FRESH)
   status  CampaignStatus  @default(DRAFT)
 
-  /// the saved SPOC filter this campaign sends to — same shape as the SPOC list filters.
-  /// The audience is resolved from it when n8n asks, so it is always current.
+  /// human-readable number, e.g. CMP-2026-0007 (CASPA's campaign_no)
+  campaignNo String?
+
+  /// the saved SPOC filter this campaign sends to — resolved fresh when n8n pulls,
+  /// so a SPOC approved this morning is in and one deactivated is not
   audience Json
 
-  /// email subject (null for WhatsApp); body is the template, with {{firstName}} etc.
-  subject String?
-  body    String
+  /// the template it was built from. The text is COPIED into messages below, so editing
+  /// the template later never rewrites what a campaign already sent.
+  templateId String?
+  template   CampaignTemplate? @relation(fields: [templateId], references: [id])
 
-  scheduledAt     DateTime? // when n8n should run it
-  dispatchedAt    DateTime? // when n8n reported it sent
+  /// skip anyone this campaign's creator has already campaigned (CASPA's duplicate guard)
+  skipAlreadyCampaigned Boolean @default(true)
+
+  scheduledAt     DateTime?
+  dispatchedAt    DateTime?
   dispatchedCount Int       @default(0)
 
   createdById String
   createdBy   User   @relation("CampaignCreatedBy", fields: [createdById], references: [id])
 
+  /// one message per stage: Fresh + FU1..FU5, written together at creation
+  messages   CampaignMessage[]
   recipients CampaignRecipient[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([tenantId, status])
-  @@index([tenantId, channel, stage])
+  @@index([tenantId, channel])
+}
+
+/// a campaign's text for one stage. A campaign holds up to six of these.
+model CampaignMessage {
+  id         String   @id @default(uuid())
+  campaignId String
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  stage   CampaignStage
+  subject String?
+  body    String
+
+  @@unique([campaignId, stage])
+}
+
+/// a reusable Fresh + FU1..FU5 sequence (CASPA's email_templates, as rows not 12 columns)
+model CampaignTemplate {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  name     String
+  channel  CampaignChannel @default(EMAIL)
+  isActive Boolean         @default(true)
+
+  createdById String
+  createdBy   User   @relation("CampaignTemplateCreatedBy", fields: [createdById], references: [id])
+
+  messages  CampaignTemplateMessage[]
+  campaigns Campaign[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, name])
+  @@index([tenantId, isActive])
+}
+
+model CampaignTemplateMessage {
+  id         String           @id @default(uuid())
+  templateId String
+  template   CampaignTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  stage   CampaignStage
+  subject String?
+  body    String
+
+  @@unique([templateId, stage])
 }
 
 model CampaignRecipient {
@@ -2413,9 +2471,14 @@ model CampaignRecipient {
   spoc     ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
   clientId String
 
+  /// which message this row is for — a SPOC gets one row per stage, like CASPA's campaign_log
+  stage CampaignStage @default(FRESH)
+
   /// where it actually went — snapshotted, because a SPOC's email can change later
-  email String?
-  phone String?
+  email       String?
+  phone       String?
+  /// which mailbox it was sent from (n8n reports it; we keep it for deliverability)
+  senderEmail String?
 
   status RecipientStatus @default(PENDING)
 
@@ -2433,8 +2496,8 @@ model CampaignRecipient {
 
   createdAt DateTime @default(now())
 
-  @@unique([campaignId, spocId])
-  @@index([campaignId, status])
+  @@unique([campaignId, spocId, stage])
+  @@index([campaignId, stage, status])
   @@index([providerMessageId])
   @@index([spocId])
 }

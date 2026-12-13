@@ -1,7 +1,12 @@
 // File: campaign.controller.ts
 // Path: src/controller/campaign.controller.ts
 //
-// Campaigns — a batch of one message to many SPOCs on one channel (CASPA's Fresh / FU1–FU5).
+// Campaigns — a sequence of messages (Fresh + FU1..FU5) to many SPOCs on one channel.
+//
+// Reshaped 12 Dec 2026 to match CASPA: a campaign holds ONE MESSAGE PER STAGE, written together
+// at creation (usually from a reusable CampaignTemplate), and a SPOC gets one recipient row per
+// stage — the shape of CASPA's tbl_campaign_log. Before this it was one message per campaign,
+// which meant creating six campaigns to do what CASPA does in one action.
 // We OWN the campaign and are the source of truth. n8n (Chetan) runs the send; the email /
 // WhatsApp PROVIDER reports back by webhook. See docs/N8N_CAMPAIGN_API.md.
 //
@@ -69,21 +74,31 @@ export function audienceWhere(
 }
 
 const CHANNEL = z.nativeEnum(CampaignChannel);
+
+/** one stage's text — a campaign carries up to six of these */
+const messageInput = z.object({
+  stage: z.nativeEnum(CampaignStage),
+  subject: z.string().trim().max(300).nullable().optional(),
+  body: z.string().trim().min(1).max(20_000),
+});
+
 export const campaignBody = z.object({
   name: z.string().trim().min(1).max(200),
   channel: CHANNEL.default("EMAIL"),
-  stage: z.nativeEnum(CampaignStage).default("FRESH"),
   audience: z.record(z.string(), z.any()),
-  subject: z.string().trim().max(300).nullable().optional(),
-  body: z.string().trim().min(1).max(20_000),
+  /// write the whole sequence at once. Built from a template, or typed by hand, or both.
+  messages: z.array(messageInput).min(1).max(6),
+  /// the template this was built from — recorded, but the text is copied, never referenced
+  templateId: z.string().uuid().nullable().optional(),
+  skipAlreadyCampaigned: z.boolean().default(true),
   scheduledAt: z.coerce.date().nullable().optional(),
   status: z.enum(["DRAFT", "SCHEDULED"]).default("DRAFT"),
 });
 export const campaignPatchBody = z.object({
   name: z.string().trim().min(1).max(200).optional(),
-  subject: z.string().trim().max(300).nullable().optional(),
-  body: z.string().trim().min(1).max(20_000).optional(),
+  messages: z.array(messageInput).min(1).max(6).optional(),
   audience: z.record(z.string(), z.any()).optional(),
+  skipAlreadyCampaigned: z.boolean().optional(),
   scheduledAt: z.coerce.date().nullable().optional(),
   status: z.nativeEnum(CampaignStatus).optional(),
 });
@@ -110,15 +125,15 @@ export const listCampaigns = async (req: Request, res: Response) => {
       select: {
         id: true,
         name: true,
+        campaignNo: true,
         channel: true,
-        stage: true,
         status: true,
         scheduledAt: true,
         dispatchedAt: true,
         dispatchedCount: true,
         createdAt: true,
         createdBy: { select: PERSON },
-        _count: { select: { recipients: true } },
+        _count: { select: { recipients: true, messages: true } },
       },
       orderBy: { createdAt: "desc" },
       ...toSkipTake(q),
@@ -130,20 +145,34 @@ export const listCampaigns = async (req: Request, res: Response) => {
 // ── POST /campaigns
 export const createCampaign = async (req: Request, res: Response) => {
   const b = req.validatedBody as z.infer<typeof campaignBody>;
+
+  // a readable number per year, the way CASPA's campaign_no reads
+  const year = new Date().getFullYear();
+  const soFar = await prisma.campaign.count({ where: { createdAt: { gte: new Date(`${year}-01-01`) } } });
+  const campaignNo = `CMP-${year}-${String(soFar + 1).padStart(4, "0")}`;
+
   const row = await prisma.campaign.create({
     data: {
       tenantId: req.user.tenantId,
       name: b.name,
+      campaignNo,
       channel: b.channel,
-      stage: b.stage,
       status: b.status,
       audience: b.audience as Prisma.InputJsonValue,
-      subject: b.subject ?? null,
-      body: b.body,
+      templateId: b.templateId ?? null,
+      skipAlreadyCampaigned: b.skipAlreadyCampaigned,
       scheduledAt: b.scheduledAt ?? null,
       createdById: req.user.id,
+      // the whole sequence is written now; editing a template later never changes a sent campaign
+      messages: {
+        create: b.messages.map((m) => ({
+          stage: m.stage,
+          subject: m.subject ?? null,
+          body: m.body,
+        })),
+      },
     },
-    select: { id: true },
+    select: { id: true, campaignNo: true },
   });
   res.status(201).json({ success: true, data: row });
 };
@@ -151,11 +180,18 @@ export const createCampaign = async (req: Request, res: Response) => {
 /** the per-status roll-up a campaign page shows (sent / delivered / opened / replied …) */
 async function recipientRollup(campaignId: string) {
   const rows = await prisma.campaignRecipient.groupBy({
-    by: ["status"],
+    by: ["stage", "status"],
     where: { campaignId },
     _count: { _all: true },
   });
-  return Object.fromEntries(rows.map((r) => [r.status, r._count._all]));
+  // { total: {SENT: 4, …}, byStage: { FRESH: {SENT: 4}, FU1: {…} } }
+  const total: Record<string, number> = {};
+  const byStage: Record<string, Record<string, number>> = {};
+  for (const r of rows) {
+    total[r.status] = (total[r.status] ?? 0) + r._count._all;
+    byStage[r.stage] = { ...(byStage[r.stage] ?? {}), [r.status]: r._count._all };
+  }
+  return { total, byStage };
 }
 
 // ── GET /campaigns/:id
@@ -164,10 +200,12 @@ export const getCampaign = async (req: Request, res: Response) => {
   const c = await prisma.campaign.findUnique({
     where: { id },
     select: {
-      id: true, name: true, channel: true, stage: true, status: true,
-      audience: true, subject: true, body: true, scheduledAt: true,
+      id: true, name: true, campaignNo: true, channel: true, status: true,
+      audience: true, scheduledAt: true, skipAlreadyCampaigned: true,
       dispatchedAt: true, dispatchedCount: true, createdAt: true,
       createdBy: { select: PERSON },
+      template: { select: { id: true, name: true } },
+      messages: { select: { stage: true, subject: true, body: true }, orderBy: { stage: "asc" } },
     },
   });
   if (!c) throw notFound("Campaign");
@@ -180,16 +218,29 @@ export const updateCampaign = async (req: Request, res: Response) => {
   const b = req.validatedBody as z.infer<typeof campaignPatchBody>;
   const found = await prisma.campaign.findUnique({ where: { id }, select: { id: true } });
   if (!found) throw notFound("Campaign");
-  await prisma.campaign.update({
-    where: { id },
-    data: {
-      ...(b.name !== undefined && { name: b.name }),
-      ...(b.subject !== undefined && { subject: b.subject }),
-      ...(b.body !== undefined && { body: b.body }),
-      ...(b.audience !== undefined && { audience: b.audience as Prisma.InputJsonValue }),
-      ...(b.scheduledAt !== undefined && { scheduledAt: b.scheduledAt }),
-      ...(b.status !== undefined && { status: b.status }),
-    },
+  await prisma.$transaction(async (tx) => {
+    await tx.campaign.update({
+      where: { id },
+      data: {
+        ...(b.name !== undefined && { name: b.name }),
+        ...(b.audience !== undefined && { audience: b.audience as Prisma.InputJsonValue }),
+        ...(b.skipAlreadyCampaigned !== undefined && { skipAlreadyCampaigned: b.skipAlreadyCampaigned }),
+        ...(b.scheduledAt !== undefined && { scheduledAt: b.scheduledAt }),
+        ...(b.status !== undefined && { status: b.status }),
+      },
+    });
+    // the sequence is replaced as a whole — simpler than diffing six stages
+    if (b.messages) {
+      await tx.campaignMessage.deleteMany({ where: { campaignId: id } });
+      await tx.campaignMessage.createMany({
+        data: b.messages.map((m) => ({
+          campaignId: id,
+          stage: m.stage,
+          subject: m.subject ?? null,
+          body: m.body,
+        })),
+      });
+    }
   });
   res.json({ success: true });
 };
@@ -203,4 +254,86 @@ export const audienceCount = async (req: Request, res: Response) => {
     where: audienceWhere(c.audience as Record<string, unknown>, c.channel),
   });
   res.json({ success: true, data: { count } });
+};
+
+// ── templates ────────────────────────────────────────────────────────────────
+//
+// A reusable Fresh + FU1..FU5 sequence (CASPA's email_templates). Picking one on a new campaign
+// COPIES its text into that campaign's messages — editing a template later never changes a
+// campaign that already went out.
+
+export const templateBody = z.object({
+  name: z.string().trim().min(1).max(200),
+  channel: CHANNEL.default("EMAIL"),
+  isActive: z.boolean().default(true),
+  messages: z
+    .array(
+      z.object({
+        stage: z.nativeEnum(CampaignStage),
+        subject: z.string().trim().max(300).nullable().optional(),
+        body: z.string().trim().min(1).max(20_000),
+      }),
+    )
+    .min(1)
+    .max(6),
+});
+
+const TEMPLATE_SELECT = {
+  id: true,
+  name: true,
+  channel: true,
+  isActive: true,
+  createdAt: true,
+  createdBy: { select: PERSON },
+  messages: { select: { stage: true, subject: true, body: true }, orderBy: { stage: "asc" as const } },
+} as const satisfies Prisma.CampaignTemplateSelect;
+
+export const listTemplates = async (req: Request, res: Response) => {
+  const rows = await prisma.campaignTemplate.findMany({
+    where: { isActive: true },
+    select: TEMPLATE_SELECT,
+    orderBy: { name: "asc" },
+  });
+  res.json({ success: true, data: rows });
+};
+
+export const createTemplate = async (req: Request, res: Response) => {
+  const b = req.validatedBody as z.infer<typeof templateBody>;
+  const row = await prisma.campaignTemplate.create({
+    data: {
+      tenantId: req.user.tenantId,
+      name: b.name,
+      channel: b.channel,
+      isActive: b.isActive,
+      createdById: req.user.id,
+      messages: {
+        create: b.messages.map((m) => ({ stage: m.stage, subject: m.subject ?? null, body: m.body })),
+      },
+    },
+    select: { id: true },
+  });
+  res.status(201).json({ success: true, data: row });
+};
+
+export const updateTemplate = async (req: Request, res: Response) => {
+  const { id } = req.validatedParams as { id: string };
+  const b = req.validatedBody as z.infer<typeof templateBody>;
+  const found = await prisma.campaignTemplate.findUnique({ where: { id }, select: { id: true } });
+  if (!found) throw notFound("Template");
+  await prisma.$transaction(async (tx) => {
+    await tx.campaignTemplate.update({
+      where: { id },
+      data: { name: b.name, channel: b.channel, isActive: b.isActive },
+    });
+    await tx.campaignTemplateMessage.deleteMany({ where: { templateId: id } });
+    await tx.campaignTemplateMessage.createMany({
+      data: b.messages.map((m) => ({
+        templateId: id,
+        stage: m.stage,
+        subject: m.subject ?? null,
+        body: m.body,
+      })),
+    });
+  });
+  res.json({ success: true });
 };

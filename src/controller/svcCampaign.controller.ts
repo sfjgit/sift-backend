@@ -5,7 +5,8 @@
 // NOT user JWT: X-Service-Key, same as the pipeline. See docs/N8N_CAMPAIGN_API.md.
 //
 // Three jobs, matching the real flow:
-//   1. n8n PULLS the audience          GET  /svc/campaigns/:id/audience
+//   1. n8n PULLS the audience          GET  /svc/campaigns/:id/audience?stage=FRESH
+//      (a campaign now holds a message per stage — n8n asks for the one it is sending today)
 //      → we resolve the campaign's filter to live SPOCs, write them as PENDING recipients,
 //        and hand back the list with the merge fields and the body to send.
 //   2. n8n CONFIRMS the dispatch       POST /svc/campaigns/:id/dispatched
@@ -19,7 +20,7 @@
 
 import { Request, Response } from "express";
 import { z } from "zod";
-import { MessageEventType, Prisma, RecipientStatus } from "@prisma/client";
+import { CampaignStage, MessageEventType, Prisma, RecipientStatus } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { ApiError, notFound } from "@/utils/httpError";
 import { runInTenant } from "@/utils/prisma/tenant";
@@ -35,19 +36,49 @@ const merge = (tpl: string, r: { firstName: string; lastName: string | null; cli
 // ── 1. GET /svc/campaigns/:id/audience  (n8n pulls who to send to)
 export const svcAudience = async (req: Request, res: Response) => {
   const id = String(req.params.id ?? "");
+  const stage = (String(req.query.stage ?? "FRESH").toUpperCase() as CampaignStage) || "FRESH";
+  if (!["FRESH", "FU1", "FU2", "FU3", "FU4", "FU5"].includes(stage))
+    throw ApiError(400, "stage must be FRESH or FU1..FU5", "BAD_STAGE");
+
   // the campaign is looked up without tenant scope (service context), then everything else
   // runs inside its tenant so the SPOC query is correctly isolated
   const campaign = await prisma.campaign.findUnique({
     where: { id },
-    select: { id: true, tenantId: true, channel: true, status: true, subject: true, body: true, audience: true },
+    select: {
+      id: true, tenantId: true, channel: true, status: true, audience: true,
+      createdById: true, skipAlreadyCampaigned: true,
+      messages: { where: { stage }, select: { subject: true, body: true } },
+    },
   });
   if (!campaign) throw notFound("Campaign");
   if (!["SCHEDULED", "RUNNING", "DRAFT"].includes(campaign.status))
     throw ApiError(409, `Campaign is ${campaign.status}`, "NOT_SENDABLE");
+  const message = campaign.messages[0];
+  if (!message) throw ApiError(404, `This campaign has no ${stage} message`, "NO_MESSAGE");
 
   const data = await runInTenant(campaign.tenantId, async () => {
+    // CASPA's duplicate guard: skip anyone this campaign's creator has already written to
+    let alreadyDone: string[] = [];
+    if (campaign.skipAlreadyCampaigned) {
+      const prior = await prisma.campaignRecipient.findMany({
+        where: {
+          campaign: { createdById: campaign.createdById, id: { not: campaign.id } },
+          status: { not: "PENDING" },
+        },
+        select: { spocId: true },
+        distinct: ["spocId"],
+        take: 20000,
+      });
+      alreadyDone = prior.map((r) => r.spocId);
+    }
+
     const spocs = await prisma.clientSpoc.findMany({
-      where: audienceWhere(campaign.audience as Record<string, unknown>, campaign.channel),
+      where: {
+        AND: [
+          audienceWhere(campaign.audience as Record<string, unknown>, campaign.channel),
+          ...(alreadyDone.length ? [{ id: { notIn: alreadyDone } }] : []),
+        ],
+      },
       select: {
         id: true,
         firstName: true,
@@ -67,6 +98,7 @@ export const svcAudience = async (req: Request, res: Response) => {
           campaignId: campaign.id,
           spocId: s.id,
           clientId: s.clientId,
+          stage,
           email: s.email,
           phone: s.phone,
           status: "PENDING" as const,
@@ -76,7 +108,7 @@ export const svcAudience = async (req: Request, res: Response) => {
 
     // only hand n8n the ones not already sent
     const recipients = await prisma.campaignRecipient.findMany({
-      where: { campaignId: campaign.id, status: "PENDING" },
+      where: { campaignId: campaign.id, stage, status: "PENDING" },
       select: {
         id: true,
         email: true,
@@ -94,19 +126,28 @@ export const svcAudience = async (req: Request, res: Response) => {
       return {
         recipientId: r.id,
         to: campaign.channel === "WHATSAPP" ? r.phone : r.email,
-        subject: campaign.subject ? merge(campaign.subject, who) : null,
-        body: merge(campaign.body, who),
+        subject: message.subject ? merge(message.subject, who) : null,
+        body: merge(message.body, who),
       };
     });
   });
 
-  res.json({ success: true, data: { channel: campaign.channel, count: data.length, recipients: data } });
+  res.json({
+    success: true,
+    data: { channel: campaign.channel, stage, count: data.length, recipients: data },
+  });
 };
 
 // ── 2. POST /svc/campaigns/:id/dispatched  (n8n confirms what it queued)
 const dispatchBody = z.object({
   sent: z
-    .array(z.object({ recipientId: z.string().uuid(), providerMessageId: z.string().max(300).optional() }))
+    .array(
+      z.object({
+        recipientId: z.string().uuid(),
+        providerMessageId: z.string().max(300).optional(),
+        senderEmail: z.string().trim().max(300).optional(),
+      }),
+    )
     .min(1)
     .max(5000),
 });
@@ -126,6 +167,7 @@ export const svcDispatched = async (req: Request, res: Response) => {
           sentAt: now,
           lastEventAt: now,
           ...(s.providerMessageId && { providerMessageId: s.providerMessageId }),
+          ...(s.senderEmail && { senderEmail: s.senderEmail }),
         },
       });
     }

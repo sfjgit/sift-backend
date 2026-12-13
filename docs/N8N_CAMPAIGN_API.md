@@ -19,19 +19,25 @@ Every call sends `X-Service-Key: <key>`. Ask the CRM admin for a key with scopes
 e.g. `https://<crm>/api`.
 
 ## A campaign's life
-A person creates a campaign in the CRM (name, channel, which mail — FRESH / FU1–FU5, the audience
-filter, subject + body template) and sets it **SCHEDULED** with a `scheduledAt`. n8n's schedule
-fires at that time and does the three calls below.
+A person creates a campaign in the CRM (name, channel, the audience filter, and **a message for
+each stage — Fresh + FU1..FU5**, usually from a reusable template) and sets it **SCHEDULED**.
+
+**A campaign holds the whole sequence.** n8n sends one stage at a time: Fresh today, FU1 a few
+days later, and so on — each run asks for the stage it is sending. Same campaign id throughout.
 
 Templates use `{{firstName}}`, `{{lastName}}`, `{{client}}` — the CRM fills these per recipient,
 so n8n receives ready-to-send text.
 
 ---
 
-## 1. Pull the audience  — `GET /svc/campaigns/:id/audience`
-The CRM resolves the campaign's saved filter to live SPOCs (only **approved, active** SPOCs who
-have the right contact — an email for EMAIL, a phone for WHATSAPP), records them as recipients,
-and returns the ones not yet sent.
+## 1. Pull the audience  — `GET /svc/campaigns/:id/audience?stage=FRESH`
+`stage` is `FRESH` or `FU1`..`FU5` — which message you are sending on this run (defaults to
+`FRESH`). The CRM resolves the campaign's saved filter to live SPOCs (only **approved, active**
+SPOCs with the right contact — an email for EMAIL, a phone for WHATSAPP), records one recipient
+row **per SPOC per stage**, and returns the ones not yet sent for that stage.
+
+If the campaign has `skipAlreadyCampaigned` on (the default), anyone the campaign's creator has
+already written to in another campaign is left out.
 
 **Response**
 ```json
@@ -39,6 +45,7 @@ and returns the ones not yet sent.
   "success": true,
   "data": {
     "channel": "EMAIL",
+    "stage": "FRESH",
     "count": 2,
     "recipients": [
       { "recipientId": "uuid", "to": "asha@acme.com", "subject": "Hello Asha", "body": "Hi Asha, …" },
@@ -58,13 +65,14 @@ have it — that is how the webhook in step 3 is matched back.
 ```json
 {
   "sent": [
-    { "recipientId": "uuid", "providerMessageId": "sg_abc123" },
-    { "recipientId": "uuid", "providerMessageId": "sg_def456" }
+    { "recipientId": "uuid", "providerMessageId": "sg_abc123", "senderEmail": "outreach@sfjbs.com" },
+    { "recipientId": "uuid", "providerMessageId": "sg_def456", "senderEmail": "outreach2@sfjbs.com" }
   ]
 }
 ```
 The CRM marks those recipients SENT and moves the campaign to RUNNING. (`providerMessageId` is
-optional — without it, step 3 must use `recipientId` instead.)
+optional — without it, step 3 must use `recipientId` instead. `senderEmail` is optional too; send
+it if you rotate mailboxes, and we keep it for deliverability.)
 
 ## 3. Report delivery  — `POST /svc/webhooks/:channel`
 `:channel` is `email` or `whatsapp` (for routing/logging only). The provider — or n8n relaying the
@@ -97,6 +105,8 @@ events whose id we did not recognise (log these; usually a late event for a dele
 - It does not compute or store open/reply rates — those live in the CRM, fed by step 3.
 - It does not decide the audience — the CRM resolves the filter at pull time, so it is always
   current (a SPOC approved this morning is included; one deactivated is not).
+- It does not hold the message text — ask for the stage and the CRM returns that stage's
+  subject and body, already merged per person.
 - It does not write to the SPOC or client records.
 
 n8n is the runner and the scheduler. The CRM is the book of record.

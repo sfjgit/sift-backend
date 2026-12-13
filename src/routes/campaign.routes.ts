@@ -10,6 +10,10 @@ import { authorize } from "@/middleware/authorize";
 import { validate } from "@/validators/validator";
 import {
   audienceCount,
+  createTemplate,
+  listTemplates,
+  templateBody,
+  updateTemplate,
   campaignBody,
   campaignListQuery,
   campaignPatchBody,
@@ -22,6 +26,11 @@ import {
 const router = Router();
 router.use(authenticateUser);
 const idParams = z.object({ id: z.string().uuid() });
+
+// templates — before /:id so "templates" is not read as a campaign id
+router.get("/templates", authorize("outreach.read"), listTemplates);
+router.post("/templates", authorize("outreach.manage"), validate.body(templateBody), createTemplate);
+router.patch("/templates/:id", authorize("outreach.manage"), validate.request({ params: idParams, body: templateBody }), updateTemplate);
 
 router.get("/", authorize("outreach.read"), validate.query(campaignListQuery), listCampaigns);
 router.post("/", authorize("outreach.manage"), validate.body(campaignBody), createCampaign);
