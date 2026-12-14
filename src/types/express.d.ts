@@ -27,6 +27,7 @@ declare global {
       user: AuthUser; // set by authenticateUser
       service?: AuthService; // set by authenticateService (/api/svc only)
       permissions?: PermissionMap; // set by authorize
+      aiMode?: "COMMAND" | "CANVAS"; // set by aiAccess("EITHER"): the mode this person actually has
       scope?: PermissionScope | null; // set by authorize; null = unscoped action
       validatedBody: any;
       validatedQuery: any;

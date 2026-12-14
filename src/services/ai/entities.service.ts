@@ -39,6 +39,12 @@ export interface Entity {
   to?: string;
   /** shown to the user in the reply ("Banking"), never sent to the LLM */
   label: string;
+  /**
+   * Set only when the name matched SEVERAL people ("Ajay" when there are two).
+   * `value` is then absent: nothing is guessed. The caller asks which one before
+   * doing anything, and never spends an LLM call on an unanswerable request.
+   */
+  options?: { value: string; label: string }[];
 }
 
 export interface Extraction {
@@ -57,7 +63,8 @@ interface DictEntry {
 
 const TTL_MS = 5 * 60_000;
 const MAX_NGRAM = 7;
-const cache = new Map<string, { at: number; dict: Map<string, DictEntry> }>();
+type Dicts = { dict: Map<string, DictEntry>; ambig: Map<string, DictEntry[]> };
+const cache = new Map<string, { at: number } & Dicts>();
 
 // first names that are also ordinary words never match on their own
 const COMMON_WORDS = new Set([
@@ -97,7 +104,7 @@ const put = (dict: Map<string, DictEntry>, label: string, e: Omit<DictEntry, "ca
   if (!dict.has(key)) dict.set(key, { ...e, label: clean, caseSensitive: clean.length <= 3 });
 };
 
-const buildDictionary = async (): Promise<Map<string, DictEntry>> => {
+const buildDictionary = async (): Promise<Dicts> => {
   const db = aiDb();
   const [lookups, bus, sls, depts, users, clients, places] = await Promise.all([
     db.lookup.findMany({ where: { isActive: true }, select: { id: true, type: true, label: true } }),
@@ -119,16 +126,36 @@ const buildDictionary = async (): Promise<Map<string, DictEntry>> => {
 
   // priority = insertion order: people, org units, pick-lists, then clients
   const dict = new Map<string, DictEntry>();
-  const firstNameCount = new Map<string, number>();
-  for (const u of users) firstNameCount.set(u.firstName.toLowerCase(), (firstNameCount.get(u.firstName.toLowerCase()) ?? 0) + 1);
+  // a first name shared by several people is NOT dropped any more: it goes here, and
+  // whoever asked gets "which Ajay?" instead of the name silently going unseen.
+  const ambig = new Map<string, DictEntry[]>();
+  const byFirst = new Map<string, typeof users>();
+  for (const u of users) {
+    const k = u.firstName.toLowerCase();
+    byFirst.set(k, [...(byFirst.get(k) ?? []), u]);
+  }
   for (const u of users) {
     const full = `${u.firstName} ${u.lastName}`.trim();
     put(dict, full, { kind: "user", value: u.id });
     if (u.displayName) put(dict, u.displayName, { kind: "user", value: u.id });
-    const first = u.firstName.toLowerCase();
-    if (first.length >= 4 && firstNameCount.get(first) === 1 && !COMMON_WORDS.has(first)) {
-      put(dict, u.firstName, { kind: "user", value: u.id });
+  }
+  for (const [first, people] of byFirst) {
+    const sample = people[0]!;
+    if (first.length < 4 || COMMON_WORDS.has(first) || COMMAND_WORDS.has(first)) continue;
+    if (people.length === 1) {
+      put(dict, sample.firstName, { kind: "user", value: sample.id });
+      continue;
     }
+    // several — only when the full names actually differ, so duplicate accounts for one
+    // person ("K S Vinutha" / "K S Vinutha_sales") don't start asking pointless questions
+    const named = people.map((u) => ({
+      kind: "user" as const,
+      value: u.id,
+      label: `${u.firstName} ${u.lastName}`.trim() || u.firstName,
+      caseSensitive: false,
+    }));
+    const distinct = new Set(named.map((n) => n.label.toLowerCase()));
+    if (distinct.size > 1 && !dict.has(first)) ambig.set(first, named);
   }
   for (const b of bus) {
     put(dict, b.name, { kind: "business_unit", value: b.id });
@@ -174,17 +201,20 @@ const buildDictionary = async (): Promise<Map<string, DictEntry>> => {
     const e = dict.get(k);
     if (e && e.value === id) e.label = name;
   }
-  return dict;
+  return { dict, ambig };
 };
 
-const dictionary = async () => {
+const dictionary = async (): Promise<Dicts> => {
   const key = currentTenantId() ?? "_";
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.dict;
-  const dict = await buildDictionary();
-  cache.set(key, { at: Date.now(), dict });
-  return dict;
+  if (hit && Date.now() - hit.at < TTL_MS) return { dict: hit.dict, ambig: hit.ambig };
+  const built = await buildDictionary();
+  cache.set(key, { at: Date.now(), ...built });
+  return built;
 };
+
+/** the names in this request that matched several people — ask before doing anything */
+export const ambiguous = (entities: Entity[]) => entities.filter((e) => e.options?.length);
 
 /** drop a tenant's dictionary (after lookups / users change) — optional, TTL covers it */
 export const forgetEntityCache = (tenantId?: string) => (tenantId ? cache.delete(tenantId) : cache.clear());
@@ -367,7 +397,7 @@ export const extractEntities = async (input: string, now = new Date(), opts: { p
   }
 
   // 2. dictionary entities, longest n-gram first
-  const dict = await dictionary();
+  const { dict, ambig } = await dictionary();
   const moneyTalk = CSR_MONEY.test(text);
   const tokens = text.split(" ");
   const out: string[] = [];
@@ -378,7 +408,28 @@ export const extractEntities = async (input: string, now = new Date(), opts: { p
       const raw = tokens.slice(i, i + n).join(" ");
       const trimmed = raw.replace(/^[("'“]+|[)"'”.,;:!?]+$/g, "");
       if (!trimmed || trimmed.startsWith("{")) continue;
-      const hit = dict.get(trimmed.toLowerCase());
+      const lower = trimmed.toLowerCase();
+      // a shared first name: mask it like any other person, but carry the candidates
+      // and no value, so the caller asks which one instead of guessing
+      const several = dict.has(lower) ? undefined : ambig.get(lower);
+      if (several) {
+        const key = `user?:${lower}`;
+        let ph = seen.get(key);
+        if (!ph) {
+          ph = next("user");
+          seen.set(key, ph);
+          entities.push({
+            ph,
+            kind: "user",
+            label: trimmed,
+            options: several.map((o) => ({ value: o.value, label: o.label })),
+          });
+        }
+        out.push(ph + raw.slice(raw.indexOf(trimmed) + trimmed.length));
+        matched = n;
+        break;
+      }
+      const hit = dict.get(lower);
       if (!hit || (hit.caseSensitive && trimmed !== hit.label)) continue;
       if (trimmed.toLowerCase() === "csr" && moneyTalk) continue;
       if ((hit.kind === "city" || hit.kind === "state") && !opts.places) continue;

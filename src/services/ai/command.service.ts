@@ -25,7 +25,7 @@ import { aiDb } from "@/config/aiDb";
 import { AI_DEFAULTS } from "@/config/aiDefaults";
 import { checkDestructiveIntent, normaliseInput, READ_ONLY_MESSAGE } from "@/config/aiGuardrails";
 import { COMMAND_ACTIONS, commandAction, type CommandAction, type FilterSpec } from "@/config/commandRegistry";
-import { entityHints, extractEntities, type Entity, type Extraction } from "@/services/ai/entities.service";
+import { ambiguous, entityHints, extractEntities, type Entity, type Extraction } from "@/services/ai/entities.service";
 import { CLARIFY_TOOL, LlmError, llm, REJECT_TOOL, type LlmTool } from "@/services/ai/llm.service";
 import { logAi, type AiOutcome, type AiTier } from "@/services/ai/audit.service";
 import { BASIC_MODE_MESSAGE, budgetState, checkBudgetAlerts, type TokenUsage } from "@/services/ai/cost.service";
@@ -36,6 +36,11 @@ export type CommandResult =
   | { type: "navigate"; url: string; summary: string; spoken: string; matched: { label: string; kind: string }[]; note?: string | undefined }
   | { type: "search"; q: string; message?: string | undefined }
   | { type: "clarify"; message: string }
+  /**
+   * The name matched several people. Nothing is guessed and no LLM call is made:
+   * the person picks, the app re-asks with the full name, and the normal path runs.
+   */
+  | { type: "choose"; message: string; name: string; options: { value: string; label: string }[] }
   | { type: "rejected"; message: string; suggestion?: { label: string; url: string } | undefined }
   | { type: "error"; message: string };
 
@@ -346,6 +351,19 @@ export const resolveCommand = async (user: AuthUser, perms: PermissionMap, input
       tier = "guard";
       outcome = "rejected_destructive";
       return done({ type: "rejected", message: READ_ONLY_MESSAGE, suggestion: suggestFor(input, perms) });
+    }
+
+    // "assign this to Ajay" when there are two Ajays — ask, before spending anything
+    const unclear = ambiguous(ex.entities)[0];
+    if (unclear) {
+      tier = "guard";
+      outcome = "success";
+      return done({
+        type: "choose",
+        message: `Which ${unclear.label}?`,
+        name: unclear.label,
+        options: unclear.options!,
+      });
     }
 
     const allowed = allowedActions(perms);

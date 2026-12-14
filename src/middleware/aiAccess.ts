@@ -22,6 +22,17 @@ import { tag } from "@/docs/meta";
 
 type Mode = "COMMAND" | "CANVAS" | "GUIDE";
 
+/**
+ * "EITHER" is for /assist, the one box.
+ *
+ * It routes a sentence to whichever of guide / command / action / canvas fits, so gating it
+ * on a single mode is wrong: someone whose preference is Command was shown the "Ask" row by
+ * the UI and then got 403 AI_OFF from a CANVAS-only guard. The guard now passes when either
+ * mode is on, and records which one on req.aiMode so the rate limit and the quota are
+ * charged to the mode the person actually has.
+ */
+type Gate = Mode | "EITHER";
+
 const inputOf = (req: Request) => {
   const b = (req.body ?? {}) as Record<string, unknown>;
   const v = b.input ?? b.prompt ?? (b.spec ? `[${req.path}]` : "");
@@ -34,12 +45,20 @@ const reject = async (req: Request, res: Response, status: number, code: string,
 };
 
 /** G1 — the mode must be on for the org, granted to the role, and switched on by the user */
-export const aiAccess = (mode: Mode, extra?: PermissionKey) =>
+export const aiAccess = (gate: Gate, extra?: PermissionKey) =>
   tag(async (req: Request, res: Response, next: NextFunction) => {
     const perms = await getUserPermissionMap(req.user);
     req.permissions = perms;
     const access = await resolveAccess(req.user, perms);
-    const on = mode === "COMMAND" ? access.active.command : access.active.canvas;
+    const either = gate === "EITHER";
+    // with EITHER, Command wins when both are on: it is the cheaper quota bucket
+    const mode: Mode = either ? (access.active.command ? "COMMAND" : "CANVAS") : gate;
+    if (either) req.aiMode = mode === "COMMAND" ? "COMMAND" : "CANVAS";
+    const on = either
+      ? access.active.command || access.active.canvas
+      : mode === "COMMAND"
+        ? access.active.command
+        : access.active.canvas;
     const usageMode: AiUsageMode = mode;
     if (!on) {
       const msg =
@@ -54,7 +73,7 @@ export const aiAccess = (mode: Mode, extra?: PermissionKey) =>
     }
     if (extra && !perms[extra]) return reject(req, res, 403, "FORBIDDEN", `Missing permission: ${extra}`, "rejected_permission", mode, usageMode);
     next();
-  }, { ai: mode, ...(extra && { perm: extra }) });
+  }, { ai: gate, ...(extra && { perm: extra }) });
 
 /** G2 — text input present and ≤ 500 characters */
 export const aiInputLimit = (field: "input" | "prompt") => async (req: Request, res: Response, next: NextFunction) => {
@@ -68,22 +87,32 @@ export const aiInputLimit = (field: "input" | "prompt") => async (req: Request, 
   next();
 };
 
-/** G2 — per-user rate limit (in memory; one process) */
-export const aiRateLimit = (mode: Mode) =>
+/**
+ * G2 — per-user rate limit (in memory; one process).
+ *
+ * "ACTIVE" follows req.aiMode, which aiAccess("EITHER") set, so /assist is counted against
+ * the bucket the person actually has rather than against Canvas for everybody.
+ */
+const modeOf = (req: Request, mode: Mode | "ACTIVE"): Mode =>
+  mode === "ACTIVE" ? (req.aiMode ?? "CANVAS") : mode;
+
+export const aiRateLimit = (mode: Mode | "ACTIVE") =>
   rateLimit({
     windowMs: 60_000,
-    limit: AI_DEFAULTS.ratePerMin[mode],
-    keyGenerator: (req) => `ai:${mode}:${req.user.id}`, // AI routes always run after authenticateUser
+    limit: (req) => AI_DEFAULTS.ratePerMin[modeOf(req, mode)],
+    keyGenerator: (req) => `ai:${modeOf(req, mode)}:${req.user.id}`, // AI routes always run after authenticateUser
     skip: (req) => !!req.user?.isSuperAdmin, // the super admin is never limited
     standardHeaders: true,
     legacyHeaders: false,
     handler: (req, res) => {
-      void reject(req, res, 429, "AI_RATE_LIMIT", "Too many requests — wait a minute and try again.", "rejected_quota", mode, mode);
+      const m = modeOf(req, mode);
+      void reject(req, res, 429, "AI_RATE_LIMIT", "Too many requests — wait a minute and try again.", "rejected_quota", m, m);
     },
   });
 
 /** G2.5 — quota for this mode (spec §14) */
-export const aiQuota = (usageMode: AiUsageMode) => async (req: Request, res: Response, next: NextFunction) => {
+export const aiQuota = (gate: AiUsageMode | "ACTIVE") => async (req: Request, res: Response, next: NextFunction) => {
+  const usageMode: AiUsageMode = gate === "ACTIVE" ? (req.aiMode ?? "CANVAS") : gate;
   const s = await quotaState(req.user, usageMode);
   if (!s.ok) {
     const mode: Mode = usageMode === "COMMAND" ? "COMMAND" : usageMode === "GUIDE" ? "GUIDE" : "CANVAS";
