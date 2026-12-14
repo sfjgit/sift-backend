@@ -48,7 +48,8 @@ router.delete("/canvas/templates/:id", aiAccess("CANVAS"), validate.params(idPar
 router.post("/canvas/export", requireSuperAdmin, aiAccess("CANVAS", "ai_assistant.canvas_export"), aiQuota("EXPORT"), exportCanvas);
 
 // THREADS — saved conversations (follow-ups, explain, memory). Same guards as canvas.
-router.post("/assist", aiAccess("CANVAS"), aiInputLimit("prompt"), aiRateLimit("CANVAS"), aiQuota("CANVAS"), threads.assistAsk);
+// the one box: open to whoever has either mode on, charged to the one they have
+router.post("/assist", aiAccess("EITHER"), aiInputLimit("prompt"), aiRateLimit("ACTIVE"), aiQuota("ACTIVE"), threads.assistAsk);
 router.post("/threads/ask", aiAccess("CANVAS"), aiInputLimit("prompt"), aiRateLimit("CANVAS"), aiQuota("CANVAS"), threads.ask);
 router.get("/threads", aiAccess("CANVAS"), threads.list);
 router.get("/suggestions", aiAccess("CANVAS"), threads.suggestions);
