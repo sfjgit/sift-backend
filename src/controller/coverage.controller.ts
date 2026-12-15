@@ -108,6 +108,9 @@ export const getCoverage = async (req: Request, res: Response) => {
     withSpentFigure,
     workedClients,
     distinctCategories,
+    mqlCount,
+    sqlCount,
+    callPriorityCount,
   ] = await Promise.all([
     prisma.client.count({ where: clients }),
     prisma.client.count({ where: { ...clients, spocs: { some: spocs } } }),
@@ -143,6 +146,11 @@ export const getCoverage = async (req: Request, res: Response) => {
     // "worked" clients — somebody has a task, call or meeting on them (our definition; confirm)
     prisma.client.count({ where: { ...clients, tasks: { some: {} } } }),
     prisma.clientCompany.groupBy({ by: ["categoryId"], where: { client: clients, categoryId: { not: null } }, _count: true }),
+    // the funnel marks — CASPA's MQL / SQL / Call Priority — on the same owner/BU/SL slice,
+    // so the one-view's action buttons carry a live count (My MQL, Call Priority, …)
+    count({ leadStage: "MQL" }),
+    count({ leadStage: "SQL" }),
+    count({ callPriority: true }),
   ]);
 
   // names for the ids the group-bys came back with
@@ -195,6 +203,12 @@ export const getCoverage = async (req: Request, res: Response) => {
       worked: {
         clients: workedClients,
         notWorked: Math.max(0, totalClients - workedClients),
+      },
+      // the lead funnel for this slice — drives the one-view's action buttons
+      funnel: {
+        mql: mqlCount,
+        sql: sqlCount,
+        callPriority: callPriorityCount,
       },
       categoriesRepresented: distinctCategories.length,
       reach: {
