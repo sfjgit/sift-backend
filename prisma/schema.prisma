@@ -148,6 +148,33 @@ enum ClientActivityType {
   INTERACTION_LOGGED
 }
 
+/// The 15 outcomes CASPA validated server-side in b2ispoc_callStatuses().
+enum CallStatus {
+  NO_ANSWER
+  BUSY
+  SWITCHED_OFF
+  WRONG_NUMBER
+  NUMBER_NOT_AVAILABLE
+  CONNECTED_NOT_RELEVANT
+  CONNECTED_ASK_TO_CALL_LATER // requires followUpAt
+  CONNECTED_INTERESTED
+  CONNECTED_MEETING_REQUESTED // requires followUpAt
+  MEETING_FIXED
+  EMAIL_PROPOSAL_REQUESTED
+  FOLLOW_UP_REQUIRED // requires followUpAt
+  NOT_INTERESTED
+  REFERRED_TO_ANOTHER_SPOC
+  DATA_CORRECTION_REQUIRED
+}
+
+/// Where the call was logged from.
+enum CallEventSource {
+  MANUAL
+  CALL_PRIORITY
+  IMPORT
+  API
+}
+
 // Outreach is sent by people from their own mailbox; the CRM tracks it.
 // DRAFT (written by the pipeline) → REVIEWED (checked by a person) → SENT
 // (at least one mail marked sent) → REPLIED | NO_REPLY | BOUNCED.
@@ -293,23 +320,24 @@ model Tenant {
   maxUsers  Int? // null = no limit; counts active users
   settings  Json?
 
-  users         User[]
-  roles         Role[]
-  lookups       Lookup[]
-  businessUnits BusinessUnit[]
-  serviceLines  ServiceLine[]
-  departments   Department[]
-  designations  Designation[]
-  clients       Client[]
-  clientSpocs   ClientSpoc[]
-  stepRuns      StepRun[]
-  runQuotas     RunQuota[]
-  auditLogs     AuditLog[]
-  savedViews    SavedView[]
-  faqs          Faq[]
-  systemAlerts  SystemAlert[]
-  csrAgencies   CsrAgency[]
-  workTasks     WorkTask[]
+  users          User[]
+  roles          Role[]
+  lookups        Lookup[]
+  businessUnits  BusinessUnit[]
+  serviceLines   ServiceLine[]
+  departments    Department[]
+  designations   Designation[]
+  clients        Client[]
+  clientSpocs    ClientSpoc[]
+  stepRuns       StepRun[]
+  runQuotas      RunQuota[]
+  auditLogs      AuditLog[]
+  savedViews     SavedView[]
+  faqs           Faq[]
+  systemAlerts   SystemAlert[]
+  csrAgencies    CsrAgency[]
+  workTasks      WorkTask[]
+  spocCallEvents SpocCallEvent[]
 
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
@@ -549,6 +577,8 @@ model User {
   updatedAt                DateTime             @updatedAt
   campaignsCreated         Campaign[]           @relation("CampaignCreatedBy")
   spocLeadStageSet         ClientSpoc[]         @relation("SpocLeadStageBy")
+  spocCallStatusSet        ClientSpoc[]         @relation("SpocCallStatusBy")
+  spocCallEvents           SpocCallEvent[]      @relation("SpocCallEventBy")
   weeklyReviews            WeeklyReview[]       @relation("WeeklyReviewUser")
   spocReleasesRaised       SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
   spocReleasesOwned        SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
@@ -735,6 +765,7 @@ model Client {
   govtNodalOf         ClientGovt[]               @relation("GovtNodalMinistry")
   notes               ClientNote[]
   activities          ClientActivity[]
+  spocCallEvents      SpocCallEvent[]
   documents           ClientDocument[]
   // CSR-only data lives in ClientCsr* tables; company facts (locations,
   // corporate figures, documents) are shared by every line of business
@@ -978,6 +1009,16 @@ model ClientSpoc {
   callPriority   Boolean   @default(false)
   callPriorityAt DateTime?
 
+  // latest call outcome — denormalised from SpocCallEvent so the roster can
+  // filter/sort without a join (CASPA kept this as tbl_spoc_list.call_status
+  // alongside the s_call_history JSON blob; the blob is now SpocCallEvent)
+  callStatus     CallStatus?
+  callStatusAt   DateTime?
+  callStatusById String?
+  callStatusBy   User?           @relation("SpocCallStatusBy", fields: [callStatusById], references: [id])
+  lastCallAt     DateTime?
+  callEvents     SpocCallEvent[]
+
   campaignRecipients CampaignRecipient[]
   projectIds         String[]            @default([])
   projectSetById     String?
@@ -1019,6 +1060,7 @@ model ClientSpoc {
   @@index([keyAccountUserId])
   @@index([tenantId, leadStage])
   @@index([tenantId, callPriority])
+  @@index([tenantId, callStatus])
   // SPOC + global search
   @@index([firstName(ops: raw("gin_trgm_ops"))], type: Gin)
   @@index([lastName(ops: raw("gin_trgm_ops"))], type: Gin)
@@ -1090,6 +1132,9 @@ model WorkTask {
   closedAt    DateTime?
   closedById  String?
   closedBy    User?     @relation("WorkTaskClosedBy", fields: [closedById], references: [id])
+
+  // set when this task was auto-created from a call follow-up promise
+  callFollowUp SpocCallEvent? @relation("CallFollowUp")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1233,6 +1278,52 @@ model ClientActivity {
 
   @@index([clientId, createdAt])
   @@index([spocId, createdAt])
+}
+
+/**
+ * One logged phone call against a SPOC.
+ * Replaces CASPA's `tbl_spoc_list.s_call_history` — a JSON text blob parsed in
+ * five separate places with a triple fallback and a "User #4399" → name regex.
+ * Companion blobs `s_comment` and `s_tasks` are already modelled as ClientNote
+ * and WorkTask respectively.
+ */
+model SpocCallEvent {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  spocId   String
+  spoc     ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  clientId String
+  client   Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  // prevStatus is null for the first call; CASPA skipped writing history when
+  // the status was re-picked unchanged, so a row here always means a change
+  // or a genuine new attempt
+  status     CallStatus
+  prevStatus CallStatus?
+
+  remarks String?
+
+  // what the caller promised. If set, a WorkTask is created and linked, so a
+  // follow-up can never exist only inside a call record.
+  followUpAt     DateTime?
+  followUpTaskId String?   @unique
+  followUpTask   WorkTask? @relation("CallFollowUp", fields: [followUpTaskId], references: [id], onDelete: SetNull)
+
+  source CallEventSource @default(MANUAL)
+
+  calledById String
+  calledBy   User   @relation("SpocCallEventBy", fields: [calledById], references: [id])
+
+  occurredAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([spocId, occurredAt])
+  @@index([clientId, occurredAt])
+  @@index([tenantId, status])
+  @@index([tenantId, calledById, occurredAt])
+  @@index([tenantId, followUpAt])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
