@@ -427,6 +427,8 @@ export const listSpocsQuery = z.object({
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
+  // an explicit list, handed over from the workspace's ticked rows
+  ids: csvIds,
   // ── the filter panel (CASPA's `f_*` set) ──
   // the two mini charts beside the cards drill down through the first two
   state: csv(z.string().trim().min(1)),

@@ -352,6 +352,7 @@ const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.Clie
       {
         isActive: q.isActive,
         client: { deletedAt: null },
+        ...(q.ids?.length && { id: { in: q.ids } }),
         ...(q.clientId && { clientId: q.clientId }),
         ...(q.handlerId?.length && { handlerId: { in: q.handlerId } }),
         // phone app's Mine / My team
