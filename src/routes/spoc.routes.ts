@@ -22,6 +22,7 @@ import {
 } from "@/validators/client.validators";
 import {
   listSpocs,
+  spocFilterOptions,
   spocStats,
   getSpocById,
   createSpoc,
@@ -45,6 +46,8 @@ router.use(authenticateUser);
 
 router.get("/", read, validate.query(listSpocsQuery), listSpocs);
 router.get("/stats", read, validate.query(listSpocsQuery), spocStats);
+// what goes IN the filter dropdowns — CASPA's filter_options
+router.get("/filter-options", read, spocFilterOptions);
 router.post("/", authorize("spocs.create"), validate.body(createSpocBody), createSpoc);
 
 // bulk — before /:id so "bulk-assign" isn't read as an id

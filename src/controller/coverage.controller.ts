@@ -106,9 +106,16 @@ interface SpocOnePass {
   mql: number;
   sql_: number;
   call_priority: number;
+  worked: number;
+  wa_sent: number;
 }
 
-async function spocOnePass(req: Request, q: CoverageQuery): Promise<SpocOnePass> {
+/**
+ * The SPOC slice, as SQL. Shared by the scalar counts and the breakdowns so the two can never
+ * disagree about what "in view" means — CASPA computes its cards and its charts from different
+ * queries, which is why its numbers drift apart.
+ */
+async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql> {
   const owners =
     q.owner === "me"
       ? [req.user.id]
@@ -149,11 +156,13 @@ async function spocOnePass(req: Request, q: CoverageQuery): Promise<SpocOnePass>
   if (q.state)
     and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientLocation" l WHERE l."clientId" = c.id AND lower(l.state) = lower(${q.state}))`);
   if (q.search) and.push(Prisma.sql`c.name ILIKE ${`%${q.search}%`}`);
+  return Prisma.join(and, " AND ");
+}
 
-  const where = Prisma.join(and, " AND ");
+async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
   const rows = await prisma.$queryRaw<SpocOnePass[]>`
     WITH scoped AS (
-      SELECT s.email, s.phone, s."linkedinUrl", s."clientId", s."leadStage", s."callPriority"
+      SELECT s.id, s.email, s.phone, s."linkedinUrl", s."clientId", s."leadStage", s."callPriority"
       FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
       WHERE ${where}
     ), dup AS (
@@ -173,15 +182,73 @@ async function spocOnePass(req: Request, q: CoverageQuery): Promise<SpocOnePass>
       (SELECT COALESCE(SUM(n), 0) FROM dup)::int AS dup_rows,
       (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'MQL')::int AS mql,
       (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'SQL')::int AS sql_,
-      (SELECT COUNT(*) FROM scoped WHERE "callPriority" = true)::int AS call_priority`;
+      (SELECT COUNT(*) FROM scoped WHERE "callPriority" = true)::int AS call_priority,
+      -- "worked": somebody has actually touched this SPOC — a task, a note, a logged call or
+      -- any recorded activity. CASPA's worked/not-worked chips, on our tables.
+      (SELECT COUNT(*) FROM scoped x WHERE
+           EXISTS (SELECT 1 FROM "WorkTask"       t WHERE t."spocId" = x.id)
+        OR EXISTS (SELECT 1 FROM "ClientNote"     n WHERE n."spocId" = x.id)
+        OR EXISTS (SELECT 1 FROM "SpocCallEvent"  e WHERE e."spocId" = x.id)
+        OR EXISTS (SELECT 1 FROM "ClientActivity" a WHERE a."spocId" = x.id))::int AS worked,
+      (SELECT COUNT(*) FROM scoped x WHERE
+        EXISTS (SELECT 1 FROM "CampaignRecipient" r WHERE r."spocId" = x.id AND r."sentAt" IS NOT NULL))::int AS wa_sent`;
   // the aggregate always yields exactly one row; the fallback is for the type only
   return (
     rows[0] ?? {
       total: 0, with_email: 0, with_phone: 0, with_li: 0, both: 0, any_gap: 0,
       unique_emails: 0, clients_covered: 0, dup_addrs: 0, dup_rows: 0,
-      mql: 0, sql_: 0, call_priority: 0,
+      mql: 0, sql_: 0, call_priority: 0, worked: 0, wa_sent: 0,
     }
   );
+}
+
+/** one row per bar in the two mini charts CASPA puts beside the cards */
+export interface Breakdown {
+  /** what the drill-down filters on: a category id, or the state's own name */
+  key: string;
+  label: string;
+  spocs: number;
+  clients: number;
+}
+interface BreakdownRow extends Breakdown {
+  dim: "category" | "state";
+}
+
+/**
+ * SPOCs by client category and SPOCs by state — the two breakdowns beside the cards.
+ * Both come back in ONE round trip (Neon is ~190 ms away, so a second query costs more than the
+ * work it does) and from the same slice as the cards, so the bars always add up to the headline.
+ */
+async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdown[]; byState: Breakdown[] }> {
+  const rows = await prisma.$queryRaw<BreakdownRow[]>`
+    WITH scoped AS (
+      SELECT s.id, s.state, s."clientId"
+      FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
+      WHERE ${where}
+    )
+    SELECT 'category' AS dim,
+           COALESCE(l.id, '') AS key,
+           COALESCE(NULLIF(btrim(l.label), ''), 'Uncategorised') AS label,
+           COUNT(*)::int AS spocs,
+           COUNT(DISTINCT sc."clientId")::int AS clients
+      FROM scoped sc
+      LEFT JOIN "ClientRegistration" r ON r."clientId" = sc."clientId"
+      LEFT JOIN "Lookup" l ON l.id = r."categoryId"
+     GROUP BY 1, 2, 3
+    UNION ALL
+    SELECT 'state',
+           COALESCE(NULLIF(btrim(sc.state), ''), 'Not recorded'),
+           COALESCE(NULLIF(btrim(sc.state), ''), 'Not recorded'),
+           COUNT(*)::int,
+           COUNT(DISTINCT sc."clientId")::int
+      FROM scoped sc
+     GROUP BY 1, 2, 3
+     ORDER BY 4 DESC`;
+
+  const take = (dim: BreakdownRow["dim"]) =>
+    rows.filter((r) => r.dim === dim).slice(0, 12)
+      .map(({ key, label, spocs, clients }) => ({ key, label, spocs, clients }));
+  return { byCategory: take("category"), byState: take("state") };
 }
 
 // ── GET /dashboard/coverage
@@ -190,8 +257,11 @@ export const getCoverage = async (req: Request, res: Response) => {
   const clients = await clientWhere(req, q);
   const spocs = await spocWhere(req, q);
 
+  const sliceSql = await spocSliceSql(req, q);
+
   const [
     stats,
+    breakdowns,
     totalClients,
     clientsWithSpoc,
     byBusinessUnit,
@@ -202,9 +272,12 @@ export const getCoverage = async (req: Request, res: Response) => {
     withSpentFigure,
     workedClients,
     distinctCategories,
+    withSkilling,
   ] = await Promise.all([
-    // eleven SPOC-side figures in one round trip — see spocOnePass() above
-    spocOnePass(req, q),
+    // thirteen SPOC-side figures in one round trip — see spocOnePass() above
+    spocOnePass(sliceSql),
+    // the two mini charts, also one round trip, from the same slice
+    spocBreakdowns(sliceSql),
     prisma.client.count({ where: clients }),
     prisma.client.count({ where: { ...clients, spocs: { some: spocs } } }),
     prisma.clientSpoc.groupBy({ by: ["businessUnitId"], where: spocs, _count: true }),
@@ -230,6 +303,12 @@ export const getCoverage = async (req: Request, res: Response) => {
     // "worked" clients — somebody has a task, call or meeting on them (our definition; confirm)
     prisma.client.count({ where: { ...clients, tasks: { some: {} } } }),
     prisma.clientCompany.groupBy({ by: ["categoryId"], where: { client: clients, categoryId: { not: null } }, _count: true }),
+    // Skilling programmes. CASPA reads this off the programme's Schedule VII sector, but the
+    // sector links did not come across in the migration (0 rows in ClientCsrProgramSector), so
+    // until they do this matches on the programme name — 472 of 3,210 programmes carry it.
+    prisma.client.count({
+      where: { ...clients, csrPrograms: { some: { nameKey: { contains: "skill" } } } },
+    }),
   ]);
 
   // names for the ids the group-bys came back with
@@ -276,10 +355,15 @@ export const getCoverage = async (req: Request, res: Response) => {
       programs: {
         withPrograms,
         withoutPrograms: Math.max(0, totalClients - withPrograms),
+        // name-matched until ClientCsrProgramSector is populated — see the query above
+        withSkilling,
+        withoutSkilling: Math.max(0, totalClients - withSkilling),
       },
       worked: {
         clients: workedClients,
         notWorked: Math.max(0, totalClients - workedClients),
+        spocs: stats.worked,
+        spocsNotWorked: Math.max(0, stats.total - stats.worked),
       },
       // the lead funnel for this slice — drives the one-view's action buttons
       funnel: {
@@ -297,7 +381,11 @@ export const getCoverage = async (req: Request, res: Response) => {
         noLinkedin: stats.total - stats.with_li,
         emailAndMobile: stats.both,
         anyGap: stats.any_gap,
+        waSent: stats.wa_sent,
+        waNotSent: Math.max(0, stats.total - stats.wa_sent),
       },
+      // the two mini charts beside the cards — same slice as every figure above
+      breakdowns,
       byBusinessUnit: byBusinessUnit
         .map((r) => ({
           id: r.businessUnitId,

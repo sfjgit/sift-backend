@@ -427,6 +427,32 @@ export const listSpocsQuery = z.object({
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
+  // ── the filter panel (CASPA's `f_*` set) ──
+  // the two mini charts beside the cards drill down through the first two
+  state: csv(z.string().trim().min(1)),
+  clientCategoryId: csvIds,
+  district: csv(z.string().trim().min(1)),
+  city: csv(z.string().trim().min(1)),
+  pincode: csv(z.string().trim().min(1)),
+  seniority: csv(z.string().trim().min(1)),
+  designation: z.string().trim().max(120).optional(),
+  // on the SPOC
+  roleCategoryId: csvIds,
+  decisionAuthorityId: csvIds,
+  orgTypeId: csvIds,
+  revenueBandId: csvIds,
+  sourceId: csvIds,
+  // on the SPOC's client
+  industryId: csvIds,
+  employeeSizeId: csvIds,
+  groupName: z.string().trim().max(120).optional(),
+  listed: z.enum(["yes", "no"]).optional(),
+  csrFy: csv(z.string().trim().min(1)),
+  // CASPA's Worked / Programmes / WhatsApp chip rows, as filters on the roster.
+  // "worked" = somebody has touched this SPOC: a task, a note, a logged call or any activity.
+  worked: z.enum(["yes", "no"]).optional(),
+  wa: z.enum(["sent", "not"]).optional(),
+  programme: z.enum(["any", "none", "skilling", "noskilling"]).optional(),
   // people sharing an address with somebody else — CASPA's "Duplicate email" chip
   duplicateEmail: z
     .enum(["true", "false"])
