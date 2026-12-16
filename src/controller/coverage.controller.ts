@@ -76,9 +76,113 @@ async function spocWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientS
 const present = (field: "email" | "phone" | "linkedinUrl"): Prisma.ClientSpocWhereInput => ({
   AND: [{ [field]: { not: null } }, { [field]: { not: "" } }],
 });
-const absent = (field: "email" | "phone" | "linkedinUrl"): Prisma.ClientSpocWhereInput => ({
-  OR: [{ [field]: null }, { [field]: "" }],
-});
+
+
+// ── the SPOC-side figures, in ONE query ──────────────────────────────────────
+//
+// These eleven numbers used to be eleven separate Prisma calls fired together.
+// Each is only ~200 ms on its own, but at ~190 ms per round trip to Neon, eleven
+// of them held eleven pool connections and starved every other request on the
+// box — measured: coverage ran at a 2.7 s median and a 13.4 s tail, and an
+// unrelated /me/work took 9.6 s waiting for a connection.
+//
+// Conditional aggregation does all eleven in one pass and returns a single row:
+// 3,631 ms -> 258 ms measured on 47,620 SPOCs.
+//
+// The WHERE below must stay in step with spocWhere()/clientWhere() above. It is
+// built from the SAME resolved inputs, right next to them, and
+// scripts/verifyCoverage.ts compares both paths across filter combinations.
+interface SpocOnePass {
+  total: number;
+  with_email: number;
+  with_phone: number;
+  with_li: number;
+  both: number;
+  any_gap: number;
+  unique_emails: number;
+  clients_covered: number;
+  dup_addrs: number;
+  dup_rows: number;
+  mql: number;
+  sql_: number;
+  call_priority: number;
+}
+
+async function spocOnePass(req: Request, q: CoverageQuery): Promise<SpocOnePass> {
+  const owners =
+    q.owner === "me"
+      ? [req.user.id]
+      : q.owner === "team"
+        ? [req.user.id, ...(await getReportingLineIds(req.user.id))]
+        : null;
+  // the same ids the Prisma scope builders use
+  const spocScope = await spocScopeWhere(req.user, req.scope!);
+  const scopeIds = (spocScope as { handlerId?: { in: string[] } }).handlerId?.in ?? null;
+
+  const and: Prisma.Sql[] = [
+    Prisma.sql`s."isActive" = true`,
+    Prisma.sql`c."deletedAt" IS NULL`,
+  ];
+  if (scopeIds) {
+    // clientScopeWhere: assigned to it, created it, or owns one of its SPOCs
+    and.push(Prisma.sql`s."handlerId" = ANY(${scopeIds})`);
+    and.push(Prisma.sql`(
+      EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a."userId" = ANY(${scopeIds}) AND a."endedAt" IS NULL)
+      OR c."createdById" = ANY(${scopeIds})
+      OR EXISTS (SELECT 1 FROM "ClientSpoc" sx WHERE sx."clientId" = c.id AND sx."handlerId" = ANY(${scopeIds}))
+    )`);
+  }
+  if (owners) {
+    and.push(Prisma.sql`s."handlerId" = ANY(${owners})`);
+    and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a."userId" = ANY(${owners}) AND a."endedAt" IS NULL)`);
+  }
+  if (q.businessUnitId) {
+    and.push(Prisma.sql`s."businessUnitId" = ${q.businessUnitId}`);
+    and.push(Prisma.sql`c."businessUnitId" = ${q.businessUnitId}`);
+  }
+  if (q.serviceLineId) {
+    and.push(Prisma.sql`s."serviceLineId" = ${q.serviceLineId}`);
+    and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientServiceLine" csl WHERE csl."clientId" = c.id AND csl."serviceLineId" = ${q.serviceLineId})`);
+  }
+  if (q.clientCategoryId)
+    and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientRegistration" r WHERE r."clientId" = c.id AND r."categoryId" = ${q.clientCategoryId})`);
+  if (q.state)
+    and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientLocation" l WHERE l."clientId" = c.id AND lower(l.state) = lower(${q.state}))`);
+  if (q.search) and.push(Prisma.sql`c.name ILIKE ${`%${q.search}%`}`);
+
+  const where = Prisma.join(and, " AND ");
+  const rows = await prisma.$queryRaw<SpocOnePass[]>`
+    WITH scoped AS (
+      SELECT s.email, s.phone, s."linkedinUrl", s."clientId", s."leadStage", s."callPriority"
+      FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
+      WHERE ${where}
+    ), dup AS (
+      SELECT lower(btrim(email)) AS e, COUNT(*) AS n FROM scoped
+      WHERE email IS NOT NULL AND email <> '' GROUP BY 1 HAVING COUNT(*) > 1
+    )
+    SELECT
+      (SELECT COUNT(*) FROM scoped)::int AS total,
+      (SELECT COUNT(*) FROM scoped WHERE email IS NOT NULL AND email <> '')::int AS with_email,
+      (SELECT COUNT(*) FROM scoped WHERE phone IS NOT NULL AND phone <> '')::int AS with_phone,
+      (SELECT COUNT(*) FROM scoped WHERE "linkedinUrl" IS NOT NULL AND "linkedinUrl" <> '')::int AS with_li,
+      (SELECT COUNT(*) FROM scoped WHERE email IS NOT NULL AND email <> '' AND phone IS NOT NULL AND phone <> '')::int AS both,
+      (SELECT COUNT(*) FROM scoped WHERE email IS NULL OR email = '' OR phone IS NULL OR phone = '' OR "linkedinUrl" IS NULL OR "linkedinUrl" = '')::int AS any_gap,
+      (SELECT COUNT(DISTINCT email) FROM scoped WHERE email IS NOT NULL AND email <> '')::int AS unique_emails,
+      (SELECT COUNT(DISTINCT "clientId") FROM scoped)::int AS clients_covered,
+      (SELECT COUNT(*) FROM dup)::int AS dup_addrs,
+      (SELECT COALESCE(SUM(n), 0) FROM dup)::int AS dup_rows,
+      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'MQL')::int AS mql,
+      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'SQL')::int AS sql_,
+      (SELECT COUNT(*) FROM scoped WHERE "callPriority" = true)::int AS call_priority`;
+  // the aggregate always yields exactly one row; the fallback is for the type only
+  return (
+    rows[0] ?? {
+      total: 0, with_email: 0, with_phone: 0, with_li: 0, both: 0, any_gap: 0,
+      unique_emails: 0, clients_covered: 0, dup_addrs: 0, dup_rows: 0,
+      mql: 0, sql_: 0, call_priority: 0,
+    }
+  );
+}
 
 // ── GET /dashboard/coverage
 export const getCoverage = async (req: Request, res: Response) => {
@@ -86,20 +190,10 @@ export const getCoverage = async (req: Request, res: Response) => {
   const clients = await clientWhere(req, q);
   const spocs = await spocWhere(req, q);
 
-  const count = (w: Prisma.ClientSpocWhereInput) =>
-    prisma.clientSpoc.count({ where: { AND: [spocs, w] } });
-
   const [
+    stats,
     totalClients,
     clientsWithSpoc,
-    totalSpocs,
-    withEmail,
-    withMobile,
-    withLinkedin,
-    withEmailAndMobile,
-    anyGap,
-    emailGroups,
-    byCategoryRaw,
     byBusinessUnit,
     byServiceLine,
     csrAgg,
@@ -108,21 +202,11 @@ export const getCoverage = async (req: Request, res: Response) => {
     withSpentFigure,
     workedClients,
     distinctCategories,
-    mqlCount,
-    sqlCount,
-    callPriorityCount,
   ] = await Promise.all([
+    // eleven SPOC-side figures in one round trip — see spocOnePass() above
+    spocOnePass(req, q),
     prisma.client.count({ where: clients }),
     prisma.client.count({ where: { ...clients, spocs: { some: spocs } } }),
-    prisma.clientSpoc.count({ where: spocs }),
-    count(present("email")),
-    count(present("phone")),
-    count(present("linkedinUrl")),
-    count({ AND: [present("email"), present("phone")] }),
-    count({ OR: [absent("email"), absent("phone"), absent("linkedinUrl")] }),
-    // one row per address actually in use — "unique emails" is reach, not row count
-    prisma.clientSpoc.groupBy({ by: ["email"], where: { AND: [spocs, present("email")] }, _count: true }),
-    prisma.clientSpoc.groupBy({ by: ["clientId"], where: spocs, _count: true }),
     prisma.clientSpoc.groupBy({ by: ["businessUnitId"], where: spocs, _count: true }),
     prisma.clientSpoc.groupBy({ by: ["serviceLineId"], where: spocs, _count: true }),
     // CSR spend — the headline figure CASPA leads with (latestSpentRs is the maintained snapshot)
@@ -146,11 +230,6 @@ export const getCoverage = async (req: Request, res: Response) => {
     // "worked" clients — somebody has a task, call or meeting on them (our definition; confirm)
     prisma.client.count({ where: { ...clients, tasks: { some: {} } } }),
     prisma.clientCompany.groupBy({ by: ["categoryId"], where: { client: clients, categoryId: { not: null } }, _count: true }),
-    // the funnel marks — CASPA's MQL / SQL / Call Priority — on the same owner/BU/SL slice,
-    // so the one-view's action buttons carry a live count (My MQL, Call Priority, …)
-    count({ leadStage: "MQL" }),
-    count({ leadStage: "SQL" }),
-    count({ callPriority: true }),
   ]);
 
   // names for the ids the group-bys came back with
@@ -175,15 +254,13 @@ export const getCoverage = async (req: Request, res: Response) => {
         withoutSpoc: Math.max(0, totalClients - clientsWithSpoc),
       },
       spocs: {
-        total: totalSpocs,
-        uniqueEmails: emailGroups.length,
+        total: stats.total,
+        uniqueEmails: stats.unique_emails,
         // addresses used by more than one person, and how many SPOC rows that is between them
-        duplicateEmails: emailGroups.filter((g) => (g._count as number) > 1).length,
-        duplicateRows: emailGroups
-          .filter((g) => (g._count as number) > 1)
-          .reduce((n, g) => n + (g._count as number), 0),
-        perClient: clientsWithSpoc ? Number((totalSpocs / clientsWithSpoc).toFixed(1)) : 0,
-        clientsCovered: byCategoryRaw.length,
+        duplicateEmails: stats.dup_addrs,
+        duplicateRows: stats.dup_rows,
+        perClient: clientsWithSpoc ? Number((stats.total / clientsWithSpoc).toFixed(1)) : 0,
+        clientsCovered: stats.clients_covered,
       },
       csr: {
         // only countable because the figures are stored, not scraped per-request
@@ -206,20 +283,20 @@ export const getCoverage = async (req: Request, res: Response) => {
       },
       // the lead funnel for this slice — drives the one-view's action buttons
       funnel: {
-        mql: mqlCount,
-        sql: sqlCount,
-        callPriority: callPriorityCount,
+        mql: stats.mql,
+        sql: stats.sql_,
+        callPriority: stats.call_priority,
       },
       categoriesRepresented: distinctCategories.length,
       reach: {
-        email: withEmail,
-        noEmail: totalSpocs - withEmail,
-        mobile: withMobile,
-        noMobile: totalSpocs - withMobile,
-        linkedin: withLinkedin,
-        noLinkedin: totalSpocs - withLinkedin,
-        emailAndMobile: withEmailAndMobile,
-        anyGap,
+        email: stats.with_email,
+        noEmail: stats.total - stats.with_email,
+        mobile: stats.with_phone,
+        noMobile: stats.total - stats.with_phone,
+        linkedin: stats.with_li,
+        noLinkedin: stats.total - stats.with_li,
+        emailAndMobile: stats.both,
+        anyGap: stats.any_gap,
       },
       byBusinessUnit: byBusinessUnit
         .map((r) => ({

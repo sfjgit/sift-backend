@@ -437,7 +437,14 @@ export const listSpocsQuery = z.object({
     .transform((v) => v === "true")
     .default(true),
   ...paginationQuery,
-  sortBy: z.enum(["firstName", "createdAt", "updatedAt", "validationScore"]).catch("createdAt"),
+  // every column the workspace grid shows, so a header click sorts the whole set
+  // rather than just the page. An unknown key from an old link falls back, not 400s.
+  sortBy: z
+    .enum([
+      "firstName", "designation", "email", "phone", "state", "leadStage",
+      "clientName", "createdAt", "updatedAt", "validationScore",
+    ])
+    .catch("createdAt"),
   sortDir: z.enum(["asc", "desc"]).catch("desc"),
 });
 

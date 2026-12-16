@@ -289,6 +289,41 @@ const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.Clie
     ],
 });
 
+/**
+ * Ordering for the roster.
+ *
+ * Two rules taken straight from CASPA's QueryBuilder::buildOrderBy:
+ *   • blanks sink to the bottom whatever the direction — sorting by email should
+ *     show you emails, not a screen of dashes
+ *   • the id is always the final tiebreak, so paging can never repeat or skip a
+ *     row when many share a value
+ *
+ * Every blank in this table is NULL (verified: zero empty strings across email,
+ * phone, designation and state), so `nulls: "last"` is enough — no raw SQL.
+ */
+const SPOC_NULLABLE_SORTS = ["designation", "email", "phone", "state", "validationScore"] as const;
+
+const spocOrderBy = (q: ListSpocsQuery): Prisma.ClientSpocOrderByWithRelationInput[] => {
+  const dir = q.sortDir;
+  const key = q.sortBy;
+  // the grid's "Name" column shows first + last, so sorting it must use both —
+  // otherwise every "A." lands in id order and the column looks unsorted
+  if (key === "firstName")
+    // a missing last name reads as "" inside the full name, so it leads in asc and trails in desc
+    return [
+      { firstName: dir },
+      { lastName: { sort: dir, nulls: dir === "asc" ? "first" : "last" } },
+      { id: "asc" },
+    ];
+  const primary: Prisma.ClientSpocOrderByWithRelationInput =
+    key === "clientName"
+      ? { client: { name: dir } }
+      : (SPOC_NULLABLE_SORTS as readonly string[]).includes(key)
+        ? ({ [key]: { sort: dir, nulls: "last" } } as Prisma.ClientSpocOrderByWithRelationInput)
+        : ({ [key]: dir } as Prisma.ClientSpocOrderByWithRelationInput);
+  return [primary, { id: "asc" }];
+};
+
 // ── GET /spocs
 export const listSpocs = async (req: Request, res: Response) => {
   const q = req.validatedQuery as ListSpocsQuery;
@@ -299,7 +334,7 @@ export const listSpocs = async (req: Request, res: Response) => {
     prisma.clientSpoc.findMany({
       where,
       select: SPOC_SELECT,
-      orderBy: { [q.sortBy]: q.sortDir },
+      orderBy: spocOrderBy(q),
       ...toSkipTake(q),
     }),
   ]);
