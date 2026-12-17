@@ -344,11 +344,77 @@ const chipWhere = (q: ListSpocsQuery): Prisma.ClientSpocWhereInput[] => {
   return out;
 };
 
+/**
+ * CASPA's segment tabs, copied rule for rule from combined_spoc_dashboard.php:962–996.
+ *
+ *   IT        the client's industry matches one of these keywords …
+ *   Non-IT    … and everything else, INCLUDING clients with no industry on file
+ *   Implementor / Donor   the client's CSR role
+ *
+ * The exclusion is CASPA's own: "Telecommunications & Internet Services" contains the word
+ * "internet" but is not an IT company, so it always lands in Non-IT.
+ *
+ * CASPA's fifth tab, IT-Expenses, is not here: we do not carry an IT-expenses figure at all.
+ */
+const IT_INDUSTRY_KEYWORDS = [
+  "information technology",
+  "it/computers",
+  "software",
+  "internet",
+  "online classified",
+];
+
+const isItClient: Prisma.ClientSpocWhereInput = {
+  client: {
+    company: {
+      AND: [
+        {
+          OR: IT_INDUSTRY_KEYWORDS.map((k) => ({
+            industry: { label: { contains: k, mode: "insensitive" as const } },
+          })),
+        },
+        {
+          NOT: {
+            AND: [
+              { industry: { label: { contains: "telecommunications", mode: "insensitive" } } },
+              { industry: { label: { contains: "internet services", mode: "insensitive" } } },
+            ],
+          },
+        },
+      ],
+    },
+  },
+};
+
+const csrRole = (code: string): Prisma.ClientSpocWhereInput => ({
+  client: { csr: { csrRole: { code } } },
+});
+
+export const SEGMENTS = ["it", "nonit", "impl", "donor"] as const;
+export type Segment = (typeof SEGMENTS)[number];
+
+export const segmentWhere = (seg: Segment | undefined): Prisma.ClientSpocWhereInput | null => {
+  switch (seg) {
+    case "it":
+      return isItClient;
+    // "or no industry on file" is deliberate — CASPA's `industry IS NULL OR NOT isIt`
+    case "nonit":
+      return { NOT: isItClient };
+    case "impl":
+      return csrRole("IMPLEMENTING_AGENCY");
+    case "donor":
+      return csrRole("DONOR");
+    default:
+      return null;
+  }
+};
+
 const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput> => ({
     AND: [
       await scopeOf(req),
       ...(await contactChips(q)),
       ...chipWhere(q),
+      ...(segmentWhere(q.segment) ? [segmentWhere(q.segment)!] : []),
       {
         isActive: q.isActive,
         client: { deletedAt: null },
@@ -429,6 +495,13 @@ const spocOrderBy = (q: ListSpocsQuery): Prisma.ClientSpocOrderByWithRelationInp
  * Deliberately NOT narrowed by the filters already applied: you pick from everything available
  * in your scope, otherwise choosing one filter silently empties the next dropdown.
  */
+const EMPTY_LIST_QUERY = {
+  page: 1,
+  limit: 1,
+  sortBy: "createdAt",
+  sortDir: "desc",
+} as unknown as ListSpocsQuery;
+
 export const spocFilterOptions = async (req: Request, res: Response) => {
   const scope = await spocScopeWhere(req.user, req.scope!);
   const ids = (scope as { handlerId?: { in: string[] } }).handlerId?.in ?? null;
@@ -459,6 +532,17 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
   const take = (dim: string) =>
     rows.filter((r) => r.dim === dim).map(({ value, n }) => ({ value, label: value, count: n }));
 
+  // CASPA's TOTAL, and how big each segment tab is. Scope only — no filters — because TOTAL is
+  // the number the FILTERED figure is measured against, and a tab that would open empty should
+  // say so before it is clicked rather than after.
+  const base = await spocListWhere(req, { ...EMPTY_LIST_QUERY } as ListSpocsQuery);
+  const [total, it, impl, donor] = await Promise.all([
+    prisma.clientSpoc.count({ where: base }),
+    prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("it")!] } }),
+    prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("impl")!] } }),
+    prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("donor")!] } }),
+  ]);
+
   res.json({
     success: true,
     data: {
@@ -467,6 +551,8 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
       city: take("city"),
       seniority: take("seniority"),
       csrFy: take("csrFy"),
+      total,
+      segments: { all: total, it, nonit: Math.max(0, total - it), impl, donor },
     },
   });
 };

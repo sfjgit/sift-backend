@@ -427,6 +427,8 @@ export const listSpocsQuery = z.object({
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
+  // CASPA's segment tabs: All (absent) / IT / Non-IT / Implementor / Donor
+  segment: z.enum(["it", "nonit", "impl", "donor"]).optional(),
   // an explicit list, handed over from the workspace's ticked rows
   ids: csvIds,
   // ── the filter panel (CASPA's `f_*` set) ──

@@ -31,6 +31,8 @@ export const coverageQuery = z.object({
   /** whose book — mine, my team's, or everyone I may see */
   owner: z.enum(["me", "team", "all"]).default("all"),
   search: z.string().trim().max(200).optional(),
+  /** CASPA's segment tabs — the cards must narrow with the grid, not sit above it saying 47,619 */
+  segment: z.enum(["it", "nonit", "impl", "donor"]).optional(),
 });
 export type CoverageQuery = z.infer<typeof coverageQuery>;
 
@@ -129,6 +131,10 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
   const and: Prisma.Sql[] = [
     Prisma.sql`s."isActive" = true`,
     Prisma.sql`c."deletedAt" IS NULL`,
+    // the roster hides rows whose e-mail AND phone are both known wrong (dataFlagWhere in
+    // spoc.controller.ts), so the cards must hide them too — otherwise the screen shows
+    // "SPOCs 47,620" directly above a grid that says 47,619
+    Prisma.sql`(s."dataFlag" IS NULL OR s."dataFlag" <> 'BOTH_WRONG')`,
   ];
   if (scopeIds) {
     // clientScopeWhere: assigned to it, created it, or owns one of its SPOCs
@@ -156,6 +162,30 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
   if (q.state)
     and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientLocation" l WHERE l."clientId" = c.id AND lower(l.state) = lower(${q.state}))`);
   if (q.search) and.push(Prisma.sql`c.name ILIKE ${`%${q.search}%`}`);
+
+  // Segment tabs. Kept identical to segmentWhere() in spoc.controller.ts — the keywords, and
+  // the "Telecommunications & Internet Services is never IT" exclusion.
+  if (q.segment) {
+    const isIt = Prisma.sql`EXISTS (
+      SELECT 1 FROM "ClientRegistration" cr JOIN "Lookup" il ON il.id = cr."industryId"
+      WHERE cr."clientId" = c.id
+        AND (lower(il.label) LIKE '%information technology%'
+          OR lower(il.label) LIKE '%it/computers%'
+          OR lower(il.label) LIKE '%software%'
+          OR lower(il.label) LIKE '%internet%'
+          OR lower(il.label) LIKE '%online classified%')
+        AND NOT (lower(il.label) LIKE '%telecommunications%' AND lower(il.label) LIKE '%internet services%')
+    )`;
+    const role = (code: string) => Prisma.sql`EXISTS (
+      SELECT 1 FROM "ClientCsr" cc JOIN "Lookup" rl ON rl.id = cc."csrRoleId"
+      WHERE cc."clientId" = c.id AND rl.code = ${code}
+    )`;
+    if (q.segment === "it") and.push(isIt);
+    else if (q.segment === "nonit") and.push(Prisma.sql`NOT ${isIt}`);
+    else if (q.segment === "impl") and.push(role("IMPLEMENTING_AGENCY"));
+    else if (q.segment === "donor") and.push(role("DONOR"));
+  }
+
   return Prisma.join(and, " AND ");
 }
 
