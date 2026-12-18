@@ -9,9 +9,11 @@ import { authenticateUser } from "@/middleware/auth";
 import { authorize } from "@/middleware/authorize";
 import { validate } from "@/validators/validator";
 import {
+  consolidationBody,
   getMyWeek,
   getTeamWeek,
   periodQuery,
+  saveConsolidation,
   saveWeek,
   weeklyReviewBody,
 } from "@/controller/weeklyReview.controller";
@@ -22,6 +24,8 @@ const read = authorize("clients.read");
 
 router.get("/", read, validate.query(periodQuery), getMyWeek);
 router.put("/", read, validate.body(weeklyReviewBody), saveWeek);
+// the week's narrative consolidation (CASPA Step 2) — one write for the whole week
+router.put("/consolidation", read, validate.body(consolidationBody), saveConsolidation);
 // the team roll-up is for people who manage others (same scope as handovers / assignments)
 router.get("/team", authorize("clients.assign"), validate.query(periodQuery), getTeamWeek);
 

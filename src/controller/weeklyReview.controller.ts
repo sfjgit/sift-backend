@@ -127,6 +127,36 @@ export const saveWeek = async (req: Request, res: Response) => {
   res.json({ success: true, data: row });
 };
 
+// ── PUT /weekly-review/consolidation — the week's narrative (CASPA Step 2)
+// CASPA's "Overall Sales Discipline" (section A) + "Closing Questions" (section H) are a single
+// per-WEEK write, not per-BU — so this stamps the same closingNotes onto every BU row the person
+// already has for the week. Like CASPA, Step 1 (at least one BU) must exist first.
+export const consolidationBody = z.object({
+  year: z.coerce.number().int().min(2020).max(2100),
+  week: z.coerce.number().int().min(1).max(53),
+  closingNotes: z.record(z.string(), z.any()).nullable(),
+});
+
+export const saveConsolidation = async (req: Request, res: Response) => {
+  const b = req.validatedBody as z.infer<typeof consolidationBody>;
+  if (isPast(b.year, b.week))
+    return res.status(409).json({ success: false, code: "WEEK_CLOSED", message: "That week is closed and cannot be edited." });
+
+  const result = await prisma.weeklyReview.updateMany({
+    where: { tenantId: req.user.tenantId, userId: req.user.id, year: b.year, week: b.week },
+    data: {
+      closingNotes: b.closingNotes === null ? Prisma.JsonNull : (b.closingNotes as Prisma.InputJsonValue),
+    },
+  });
+  if (result.count === 0)
+    return res.status(409).json({
+      success: false,
+      code: "NO_WEEK_ROWS",
+      message: "Fill in at least one business unit for this week before saving the consolidation.",
+    });
+  res.json({ success: true, data: { count: result.count } });
+};
+
 // ── GET /weekly-review/team — my team's reviews for a week, with the roll-up
 export const getTeamWeek = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof periodQuery>;
