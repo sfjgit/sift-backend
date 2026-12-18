@@ -16,6 +16,14 @@ import { ApiError, notFound } from "@/utils/httpError";
 import { spocScopeWhere } from "@/services/scope.service";
 import { logClientActivity } from "@/services/clientActivity.service";
 
+/** how each stage reads on the timeline — "marked Pre-MQL", not "marked PRE_MQL" */
+export const LEAD_LABEL: Record<LeadStage, string> = {
+  NONE: "None",
+  PRE_MQL: "Pre-MQL",
+  MQL: "MQL",
+  SQL: "SQL",
+};
+
 export const leadBody = z.object({
   stage: z.nativeEnum(LeadStage).optional(),
   callPriority: z.boolean().optional(),
@@ -47,7 +55,7 @@ async function applyLead(
   await tx.clientSpoc.update({ where: { id: spoc.id }, data });
   const name = [spoc.firstName, spoc.lastName].filter(Boolean).join(" ");
   const bits: string[] = [];
-  if (data.leadStage) bits.push(stage === "NONE" ? "lead mark cleared" : `marked ${stage}`);
+  if (data.leadStage) bits.push(stage === "NONE" ? "lead mark cleared" : `marked ${LEAD_LABEL[stage!]}`);
   if (callPriority !== undefined) bits.push(callPriority ? "flagged to call" : "call flag cleared");
   await logClientActivity(tx, {
     clientId: spoc.clientId,

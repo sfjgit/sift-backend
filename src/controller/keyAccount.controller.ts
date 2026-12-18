@@ -47,6 +47,9 @@ async function meetingRollup(clientIds: string[]) {
     nextMeetingAt: null as Date | null,
     revenueRs: 0,
     proposalRs: 0,
+    // how many proposals went out of this account, ever — the MOM's "proposals shared"
+    // card. A count, not an amount: a lost proposal was still shared.
+    proposalsShared: 0,
   });
   const out = new Map<string, ReturnType<typeof empty>>();
   if (!clientIds.length) return out;
@@ -75,8 +78,10 @@ async function meetingRollup(clientIds: string[]) {
     acc.revenueRs += Number(r.meeting?.revenueAmountRs ?? 0);
     // what is still on the table — a lost or completed proposal is not outstanding
     const ps = r.meeting?.proposalStatus ?? "";
-    if (r.meeting?.proposalAmountRs && !/lost|completed/i.test(ps))
-      acc.proposalRs += Number(r.meeting.proposalAmountRs);
+    if (r.meeting?.proposalAmountRs) {
+      acc.proposalsShared += 1;
+      if (!/lost|completed/i.test(ps)) acc.proposalRs += Number(r.meeting.proposalAmountRs);
+    }
     out.set(r.clientId, acc);
   }
   return out;
@@ -225,22 +230,44 @@ export const keyAccountStats = async (req: Request, res: Response) => {
     prisma.client.findMany({ where: clientWhere, select: { id: true } }),
   ]);
 
+  // every SPOC under the key-account clients, not only the ones themselves starred — the MOM's
+  // "total spots" card, which sits beside "key account spots" (the starred count above)
+  const totalSpocs = ids.length
+    ? await prisma.clientSpoc.count({
+        where: { client: { deletedAt: null }, clientId: { in: ids.map((c) => c.id) } },
+      })
+    : 0;
+
   const roll = await meetingRollup(ids.map((c) => c.id));
   let revenueRs = 0;
   let proposalRs = 0;
   let meetingsOpen = 0;
+  let meetingsHeld = 0;
+  let proposalsShared = 0;
   let noNextMeeting = 0;
   for (const c of ids) {
     const r = roll.get(c.id);
     revenueRs += r?.revenueRs ?? 0;
     proposalRs += r?.proposalRs ?? 0;
     meetingsOpen += r?.meetingsOpen ?? 0;
+    meetingsHeld += r?.meetingsHeld ?? 0;
+    proposalsShared += r?.proposalsShared ?? 0;
     // an account nobody has booked anything with is the one worth seeing
     if (!r?.nextMeetingAt) noNextMeeting += 1;
   }
 
   res.json({
     success: true,
-    data: { clients, spocs, revenueRs, proposalRs, meetingsOpen, noNextMeeting },
+    data: {
+      clients,
+      spocs,
+      totalSpocs,
+      meetingsHeld,
+      proposalsShared,
+      revenueRs,
+      proposalRs,
+      meetingsOpen,
+      noNextMeeting,
+    },
   });
 };

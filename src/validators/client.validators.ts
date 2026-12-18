@@ -422,7 +422,7 @@ export const listSpocsQuery = z.object({
   missing: csv(z.enum(SPOC_GAPS)),
   has: csv(z.enum(SPOC_HAS)),
   // lead funnel (MQL / SQL / Call Priority)
-  leadStage: csv(z.enum(["NONE", "MQL", "SQL"])),
+  leadStage: csv(z.enum(["NONE", "PRE_MQL", "MQL", "SQL"])),
   callPriority: z
     .enum(["true", "false"])
     .transform((v) => v === "true")

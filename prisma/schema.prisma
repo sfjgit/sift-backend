@@ -192,9 +192,15 @@ enum OutreachStatus {
 // n8n (Chetan) RUNS campaigns; it is not the source of truth. We hold the campaign, expose the
 // audience for n8n to send, and ingest the PROVIDER's webhooks (delivered / opened / replied).
 
-/// a SPOC's place in the funnel. NONE → MQL (marketing qualified) → SQL (sales qualified)
+/// a SPOC's place in the funnel, defined at the 14 Dec review:
+///   NONE     → not a lead
+///   PRE_MQL  → replied to a campaign (email / WhatsApp / call), not yet met
+///   MQL      → that reply became a scheduled meeting (marketing qualified)
+///   SQL      → the opportunity closed into a deal (sales qualified)
+/// Marked by hand for now; the same marks are where reply/meeting/deal automation will plug in.
 enum LeadStage {
   NONE
+  PRE_MQL
   MQL
   SQL
 }

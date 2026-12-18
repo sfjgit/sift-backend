@@ -105,6 +105,7 @@ interface SpocOnePass {
   clients_covered: number;
   dup_addrs: number;
   dup_rows: number;
+  pre_mql: number;
   mql: number;
   sql_: number;
   call_priority: number;
@@ -210,6 +211,7 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
       (SELECT COUNT(DISTINCT "clientId") FROM scoped)::int AS clients_covered,
       (SELECT COUNT(*) FROM dup)::int AS dup_addrs,
       (SELECT COALESCE(SUM(n), 0) FROM dup)::int AS dup_rows,
+      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'PRE_MQL')::int AS pre_mql,
       (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'MQL')::int AS mql,
       (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'SQL')::int AS sql_,
       (SELECT COUNT(*) FROM scoped WHERE "callPriority" = true)::int AS call_priority,
@@ -227,7 +229,7 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
     rows[0] ?? {
       total: 0, with_email: 0, with_phone: 0, with_li: 0, both: 0, any_gap: 0,
       unique_emails: 0, clients_covered: 0, dup_addrs: 0, dup_rows: 0,
-      mql: 0, sql_: 0, call_priority: 0, worked: 0, wa_sent: 0,
+      pre_mql: 0, mql: 0, sql_: 0, call_priority: 0, worked: 0, wa_sent: 0,
     }
   );
 }
@@ -397,6 +399,7 @@ export const getCoverage = async (req: Request, res: Response) => {
       },
       // the lead funnel for this slice — drives the one-view's action buttons
       funnel: {
+        preMql: stats.pre_mql,
         mql: stats.mql,
         sql: stats.sql_,
         callPriority: stats.call_priority,
