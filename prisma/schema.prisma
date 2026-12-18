@@ -349,6 +349,7 @@ model Tenant {
   updatedAt           DateTime             @updatedAt
   campaigns           Campaign[]
   weeklyReviews       WeeklyReview[]
+  deliveryTrackings   DeliveryTracking[]
   spocReleaseRequests SpocReleaseRequest[]
   campaignTemplates   CampaignTemplate[]
 
@@ -586,6 +587,8 @@ model User {
   spocCallStatusSet        ClientSpoc[]         @relation("SpocCallStatusBy")
   spocCallEvents           SpocCallEvent[]      @relation("SpocCallEventBy")
   weeklyReviews            WeeklyReview[]       @relation("WeeklyReviewUser")
+  deliveryTrackings        DeliveryTracking[]   @relation("DeliveryTrackingUser")
+  deliveryTrackingsCreated DeliveryTracking[]   @relation("DeliveryTrackingCreatedBy")
   spocReleasesRaised       SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
   spocReleasesOwned        SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
   spocReleasesDecided      SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
@@ -2777,4 +2780,56 @@ model HandoverItem {
   @@index([handoverId])
   @@index([kind, refId])
   @@index([clientId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DELIVERY / RECRUITMENT TRACKING (18 Dec 2026) — CASPA delivery_tracking_report.php.
+// The TaaS/recruitment delivery team logs, per person per ISO week, the PLANNED vs ACHIEVED
+// counts along the hiring pipeline: profile sourcing → client selection → client submission →
+// NDA released → candidate reachouts → closures. The report rolls these up (totals + variance)
+// and lists every record; the form behind it is where a row is entered/edited.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model DeliveryTracking {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  /// the person this row reports on
+  userId String
+  user   User   @relation("DeliveryTrackingUser", fields: [userId], references: [id])
+
+  /// who entered/last edited the row (CASPA "Created By")
+  createdById String?
+  createdBy   User?   @relation("DeliveryTrackingCreatedBy", fields: [createdById], references: [id])
+
+  /// the period — ISO week + the month/year it is filed under (a week can be filed to one month)
+  year  Int
+  month Int
+  week  Int
+
+  // ── planned vs achieved, per pipeline stage ──
+  profileSourcingPlanned     Int @default(0)
+  profileSourcingAchieved    Int @default(0)
+  clientSelectionPlanned     Int @default(0)
+  clientSelectionAchieved    Int @default(0)
+  clientSubmissionPlanned    Int @default(0)
+  clientSubmissionAchieved   Int @default(0)
+  ndaReleasedPlanned         Int @default(0)
+  ndaReleasedAchieved        Int @default(0)
+  candidateReachoutsPlanned  Int @default(0)
+  candidateReachoutsAchieved Int @default(0)
+  closuresPlanned            Int @default(0)
+  closuresAchieved           Int @default(0)
+
+  crmUpdated Boolean @default(false)
+  remarks    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, userId, year, week])
+  @@index([tenantId, year, week])
+  @@index([tenantId, year, month])
+  @@index([userId, year, week])
 }

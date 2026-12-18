@@ -41,6 +41,7 @@ import dashboardRoutes from "./dashboard.routes";
 import assignmentRoutes from "./assignment.routes";
 import campaignRoutes from "./campaign.routes";
 import weeklyReviewRoutes from "./weeklyReview.routes";
+import deliveryTrackingRoutes from "./deliveryTracking.routes";
 import spocReleaseRoutes from "./spocRelease.routes";
 import { docsEnabled, docsRouter } from "@/docs/docs.routes";
 
@@ -87,6 +88,8 @@ router.use("/assignments", assignmentRoutes);
 router.use("/campaigns", campaignRoutes);
 // weekly plan & review (sales discipline — CASPA meeting_review_form.php)
 router.use("/weekly-review", weeklyReviewRoutes);
+// delivery / recruitment tracking (CASPA delivery_tracking_report.php)
+router.use("/delivery-tracking", deliveryTrackingRoutes);
 // SPOC release / takeover requests (CASPA approve_spocs.php)
 router.use("/spoc-releases", spocReleaseRoutes);
 router.use("/meetings", meetingRouter);
