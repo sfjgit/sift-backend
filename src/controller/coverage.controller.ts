@@ -582,7 +582,7 @@ export const getCoverageBy = async (req: Request, res: Response) => {
 export const getCoverageTrends = async (req: Request, res: Response) => {
   type Bucket = { bucket: string; value: number };
   const tenantId = req.user.tenantId;
-  const [messagesByDay, meetingsByMonth, spocsByMonth] = await Promise.all([
+  const [messagesByDay, meetingsByMonth, spocsByMonth, financialBands] = await Promise.all([
     prisma.$queryRaw<Bucket[]>`
       SELECT to_char(date_trunc('day', r."sentAt"), 'YYYY-MM-DD') AS bucket, COUNT(*)::int AS value
         FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
@@ -600,8 +600,30 @@ export const getCoverageTrends = async (req: Request, res: Response) => {
         FROM "ClientSpoc" s
        WHERE s."tenantId" = ${tenantId} AND s."createdAt" >= now() - interval '12 months'
        GROUP BY 1 ORDER BY 1 ASC`,
+    // Financial profile — clients per CSR-spend band (this is a CSR CRM; revenue is unfilled,
+    // but CSR spend is). Bands in crore (₹1 Cr = 1e7); each client on its latest FY's spend.
+    prisma.$queryRaw<Bucket[]>`
+      SELECT band AS bucket, COUNT(*)::int AS value FROM (
+        SELECT
+          CASE
+            WHEN r < 1e7 THEN '< ₹1 Cr'
+            WHEN r < 5e7 THEN '₹1–5 Cr'
+            WHEN r < 1e8 THEN '₹5–10 Cr'
+            WHEN r < 5e8 THEN '₹10–50 Cr'
+            ELSE '₹50 Cr+'
+          END AS band,
+          CASE
+            WHEN r < 1e7 THEN 1 WHEN r < 5e7 THEN 2 WHEN r < 1e8 THEN 3 WHEN r < 5e8 THEN 4 ELSE 5
+          END AS ord
+        FROM (
+          SELECT DISTINCT ON (f."clientId") f."spentRs"::float8 AS r
+            FROM "ClientCsrFinancial" f JOIN "Client" c ON c.id = f."clientId"
+           WHERE c."tenantId" = ${tenantId} AND c."deletedAt" IS NULL AND f."spentRs" IS NOT NULL
+           ORDER BY f."clientId", f.fy DESC
+        ) z
+      ) y GROUP BY band, ord ORDER BY ord ASC`,
   ]);
-  res.json({ success: true, data: { messagesByDay, meetingsByMonth, spocsByMonth } });
+  res.json({ success: true, data: { messagesByDay, meetingsByMonth, spocsByMonth, financialBands } });
 };
 
 // ── GET /dashboard/coverage/report — CASPA's "Category Report", same columns
