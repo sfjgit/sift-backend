@@ -16,6 +16,7 @@ import {
   getCoverage,
   getCoverageBy,
   getCoverageReport,
+  getCoverageTrends,
 } from "@/controller/coverage.controller";
 
 const router = Router();
@@ -26,6 +27,7 @@ const read = authorize("clients.read");
 router.get("/coverage", read, validate.query(coverageQuery), getCoverage);
 // one breakdown (by category, state, designation, sales status, handler, BU, service line)
 router.get("/coverage/by", read, validate.query(coverageByQuery), getCoverageBy);
+router.get("/coverage/trends", read, getCoverageTrends);
 // the coverage matrix — CASPA's Category Report, groupable
 router.get("/coverage/report", read, validate.query(coverageReportQuery), getCoverageReport);
 

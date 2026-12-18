@@ -575,6 +575,35 @@ export const getCoverageBy = async (req: Request, res: Response) => {
   });
 };
 
+// ── GET /dashboard/coverage/trends — the workspace charts row
+// Time series we actually hold, tenant-wide: campaign messages sent (by day, recent),
+// meetings (by month), and SPOCs added (by month — the pipeline filling up). CASPA drew
+// "Messages sent" / "Daily activity" per record; this is the same idea at dashboard level.
+export const getCoverageTrends = async (req: Request, res: Response) => {
+  type Bucket = { bucket: string; value: number };
+  const tenantId = req.user.tenantId;
+  const [messagesByDay, meetingsByMonth, spocsByMonth] = await Promise.all([
+    prisma.$queryRaw<Bucket[]>`
+      SELECT to_char(date_trunc('day', r."sentAt"), 'YYYY-MM-DD') AS bucket, COUNT(*)::int AS value
+        FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
+       WHERE c."tenantId" = ${tenantId} AND r."sentAt" IS NOT NULL
+         AND r."sentAt" >= now() - interval '45 days'
+       GROUP BY 1 ORDER BY 1 ASC`,
+    prisma.$queryRaw<Bucket[]>`
+      SELECT to_char(date_trunc('month', t."dueAt"), 'YYYY-MM') AS bucket, COUNT(*)::int AS value
+        FROM "WorkTask" t
+       WHERE t."tenantId" = ${tenantId} AND t.kind = 'MEETING' AND t."dueAt" IS NOT NULL
+         AND t."dueAt" >= now() - interval '12 months'
+       GROUP BY 1 ORDER BY 1 ASC`,
+    prisma.$queryRaw<Bucket[]>`
+      SELECT to_char(date_trunc('month', s."createdAt"), 'YYYY-MM') AS bucket, COUNT(*)::int AS value
+        FROM "ClientSpoc" s
+       WHERE s."tenantId" = ${tenantId} AND s."createdAt" >= now() - interval '12 months'
+       GROUP BY 1 ORDER BY 1 ASC`,
+  ]);
+  res.json({ success: true, data: { messagesByDay, meetingsByMonth, spocsByMonth } });
+};
+
 // ── GET /dashboard/coverage/report — CASPA's "Category Report", same columns
 //
 //   Client Category | Total Clients | Clients (with SPOC) | SPOCs | Has Email | No Email |
