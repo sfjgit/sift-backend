@@ -10,7 +10,7 @@ import { authorize } from "@/middleware/authorize";
 import { validate } from "@/validators/validator";
 import { listMeetings, meetingListQuery, meetingStats } from "@/controller/meetingList.controller";
 import { createMeeting, createMeetingBody, getMeetingOptions } from "@/controller/meeting.controller";
-import { keyAccountQuery, keyAccountStats, listKeyAccounts } from "@/controller/keyAccount.controller";
+import { keyAccountAnalytics, keyAccountQuery, keyAccountStats, listKeyAccounts } from "@/controller/keyAccount.controller";
 
 export const meetingRouter = Router();
 meetingRouter.use(authenticateUser);
@@ -30,4 +30,5 @@ export const keyAccountRouter = Router();
 keyAccountRouter.use(authenticateUser);
 
 keyAccountRouter.get("/stats", read, validate.query(keyAccountQuery), keyAccountStats);
+ keyAccountRouter.get("/analytics", read, validate.query(keyAccountQuery), keyAccountAnalytics);
 keyAccountRouter.get("/", read, validate.query(keyAccountQuery), listKeyAccounts);

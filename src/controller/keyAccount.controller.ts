@@ -33,6 +33,10 @@ export const keyAccountQuery = z.object({
   serviceLineId: z.string().uuid().optional(),
   sortBy: z.enum(["name", "revenue", "nextMeeting", "lastActivity"]).default("name"),
   sortDir: z.enum(["asc", "desc"]).default("asc"),
+  // CASPA's time filter (All Time / Date / Month / Duration): the UI resolves the pick to a
+  // window and sends the bounds. Absent = all time.
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
 });
 export type KeyAccountQuery = z.infer<typeof keyAccountQuery>;
 
@@ -206,6 +210,165 @@ export const listKeyAccounts = async (req: Request, res: Response) => {
   const q = req.validatedQuery as KeyAccountQuery;
   return q.of === "spocs" ? listSpocs(req, q, res) : listClients(req, q, res);
 };
+
+// ── GET /key-accounts/analytics
+// CASPA's dashboard_key_account, as data: a funnel and the per-tab breakdowns that feed the
+// Clients / SPOCs / Meetings / Proposals / Key Account SPOCs charts. One scope resolution, then
+// the breakdowns run in parallel — Neon is ~200ms away, so parallel is ~one round trip, not nine.
+export const keyAccountAnalytics = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as KeyAccountQuery;
+  const owners = await holderIds(req, q.owner);
+  const scope = await clientScopeWhere(req.user, req.scope!);
+
+  const clientWhere: Prisma.ClientWhereInput = {
+    deletedAt: null,
+    ...scope,
+    ...(q.businessUnitId ? { businessUnitId: q.businessUnitId } : {}),
+    keyAccounts: owners ? { some: { userId: { in: owners } } } : { some: {} },
+  };
+  const idRows = await prisma.client.findMany({ where: clientWhere, select: { id: true } });
+  const ids = idRows.map((c) => c.id);
+
+  // nothing starred yet → every chart is empty, but the shape is still returned so the page renders
+  if (!ids.length) {
+    res.json({ success: true, data: emptyAnalytics() });
+    return;
+  }
+
+  const idSql = Prisma.join(ids);
+  // the time window applies to things that happen in time (meetings, proposals, "updated"),
+  // never to the client/SPOC rosters themselves — a key account is a key account all year
+  const since = q.from ?? null;
+  const until = q.to ?? null;
+  const dueWindow =
+    since || until
+      ? Prisma.sql`AND t."dueAt" >= ${since ?? new Date(0)} AND t."dueAt" <= ${until ?? new Date(8.64e15)}`
+      : Prisma.empty;
+
+  const [
+    clientsByCategory,
+    clientsUpdated,
+    spocsByCategory,
+    spocCoverage,
+    meetingOutcomes,
+    meetingsOverTime,
+    proposalValue,
+    kaOwnership,
+    funnelRow,
+  ] = await Promise.all([
+    // Clients tab — by client category
+    prisma.$queryRaw<Row[]>`
+      SELECT COALESCE(NULLIF(btrim(l.label), ''), 'Uncategorised') AS label, COUNT(*)::int AS value
+        FROM "Client" c
+        LEFT JOIN "ClientRegistration" r ON r."clientId" = c.id
+        LEFT JOIN "Lookup" l ON l.id = r."categoryId"
+       WHERE c.id IN (${idSql}) GROUP BY 1 ORDER BY 2 DESC`,
+    // Clients tab — updated vs not (touched inside the window, or ever if no window)
+    prisma.$queryRaw<Row[]>`
+      SELECT CASE WHEN c."updatedAt" >= ${since ?? new Date(0)} THEN 'Updated' ELSE 'Not updated' END AS label,
+             COUNT(*)::int AS value
+        FROM "Client" c WHERE c.id IN (${idSql}) GROUP BY 1`,
+    // SPOCs tab — by client category
+    prisma.$queryRaw<Row[]>`
+      SELECT COALESCE(NULLIF(btrim(l.label), ''), 'Uncategorised') AS label, COUNT(*)::int AS value
+        FROM "ClientSpoc" s
+        LEFT JOIN "ClientRegistration" r ON r."clientId" = s."clientId"
+        LEFT JOIN "Lookup" l ON l.id = r."categoryId"
+       WHERE s."clientId" IN (${idSql}) GROUP BY 1 ORDER BY 2 DESC`,
+    // SPOCs tab — reachability
+    prisma.$queryRaw<Row[]>`
+      SELECT
+        COUNT(*) FILTER (WHERE email <> '' AND phone <> '')::int AS both,
+        COUNT(*) FILTER (WHERE email <> '' AND phone = '')::int AS email_only,
+        COUNT(*) FILTER (WHERE email = '' AND phone <> '')::int AS phone_only,
+        COUNT(*) FILTER (WHERE email = '' AND phone = '')::int AS neither
+        FROM (SELECT COALESCE(email,'') AS email, COALESCE(phone,'') AS phone
+                FROM "ClientSpoc" WHERE "clientId" IN (${idSql})) x`,
+    // Meetings & Proposals tabs — outcome by proposal status
+    prisma.$queryRaw<Row[]>`
+      SELECT COALESCE(NULLIF(btrim(m."proposalStatus"), ''), 'No proposal') AS label, COUNT(*)::int AS value
+        FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
+       WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) ${dueWindow}
+       GROUP BY 1 ORDER BY 2 DESC`,
+    // Meetings tab — held over time (by month)
+    prisma.$queryRaw<Row[]>`
+      SELECT to_char(date_trunc('month', t."dueAt"), 'YYYY-MM') AS label, COUNT(*)::int AS value
+        FROM "WorkTask" t
+       WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) AND t."dueAt" IS NOT NULL ${dueWindow}
+       GROUP BY 1 ORDER BY 1 ASC`,
+    // Proposals tab — value on the table by status
+    prisma.$queryRaw<Row[]>`
+      SELECT COALESCE(NULLIF(btrim(m."proposalStatus"), ''), 'No status') AS label,
+             COALESCE(SUM(m."proposalAmountRs"), 0)::float8 AS value
+        FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
+       WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) AND m."proposalAmountRs" IS NOT NULL ${dueWindow}
+       GROUP BY 1 ORDER BY 2 DESC`,
+    // Key Account SPOCs tab — do the starred SPOCs have a sales owner?
+    prisma.$queryRaw<Row[]>`
+      SELECT CASE WHEN "handlerId" IS NULL THEN 'No sales owner' ELSE 'Has sales owner' END AS label,
+             COUNT(*)::int AS value
+        FROM "ClientSpoc"
+       WHERE "clientId" IN (${idSql}) AND "keyAccountUserId" IS NOT NULL
+       GROUP BY 1`,
+    // the funnel: Clients → SPOCs → Meetings → Proposals → Closed
+    prisma.$queryRaw<FunnelRow[]>`
+      SELECT
+        (SELECT COUNT(*) FROM "Client" WHERE id IN (${idSql}))::int AS clients,
+        (SELECT COUNT(*) FROM "ClientSpoc" WHERE "clientId" IN (${idSql}))::int AS spocs,
+        (SELECT COUNT(*) FROM "WorkTask" t WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) ${dueWindow})::int AS meetings,
+        (SELECT COUNT(*) FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
+           WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) AND m."proposalAmountRs" IS NOT NULL ${dueWindow})::int AS proposals,
+        (SELECT COUNT(*) FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
+           WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) ${dueWindow}
+             AND (m."proposalStatus" ILIKE '%deal closed%' OR m."proposalStatus" ILIKE '%completed%'))::int AS closed`,
+  ]);
+
+  const cov = spocCoverage[0] as unknown as Coverage | undefined;
+  const f = funnelRow[0] as unknown as FunnelRow | undefined;
+  void since;
+  void until;
+
+  res.json({
+    success: true,
+    data: {
+      funnel: {
+        clients: f?.clients ?? 0,
+        spocs: f?.spocs ?? 0,
+        meetings: f?.meetings ?? 0,
+        proposals: f?.proposals ?? 0,
+        closed: f?.closed ?? 0,
+      },
+      clients: {
+        byCategory: clientsByCategory,
+        updated: clientsUpdated,
+      },
+      spocs: {
+        byCategory: spocsByCategory,
+        coverage: [
+          { label: "Email & mobile", value: cov?.both ?? 0 },
+          { label: "Email only", value: cov?.email_only ?? 0 },
+          { label: "Mobile only", value: cov?.phone_only ?? 0 },
+          { label: "Neither", value: cov?.neither ?? 0 },
+        ],
+      },
+      meetings: { outcomes: meetingOutcomes, overTime: meetingsOverTime },
+      proposals: { byStatus: meetingOutcomes, value: proposalValue },
+      kaSpocs: { ownership: kaOwnership },
+    },
+  });
+};
+
+interface Row { label: string; value: number }
+interface FunnelRow { clients: number; spocs: number; meetings: number; proposals: number; closed: number }
+interface Coverage { both: number; email_only: number; phone_only: number; neither: number }
+const emptyAnalytics = () => ({
+  funnel: { clients: 0, spocs: 0, meetings: 0, proposals: 0, closed: 0 },
+  clients: { byCategory: [] as Row[], updated: [] as Row[] },
+  spocs: { byCategory: [] as Row[], coverage: [] as Row[] },
+  meetings: { outcomes: [] as Row[], overTime: [] as Row[] },
+  proposals: { byStatus: [] as Row[], value: [] as Row[] },
+  kaSpocs: { ownership: [] as Row[] },
+});
 
 // ── GET /key-accounts/stats
 export const keyAccountStats = async (req: Request, res: Response) => {
