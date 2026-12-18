@@ -7,6 +7,7 @@ import { authorize } from "@/middleware/authorize";
 import { validate, idParams } from "@/validators/validator";
 import { leadBody, leadBulkBody, setLead, setLeadBulk, spocMessages } from "@/controller/lead.controller";
 import { raiseRelease, releaseRequestBody } from "@/controller/spocRelease.controller";
+import { listCalls, logCall, logCallBody } from "@/controller/callPriority.controller";
 import {
   assignSpocBody,
   bulkAssignSpocsBody,
@@ -114,6 +115,8 @@ router.post("/:id/key-account", authorize("spocs.update"), validate.params(idPar
 router.patch("/:id/lead", authorize("spocs.update"), validate.request({ params: idParams, body: leadBody }), setLead);
 router.post("/lead/bulk", authorize("spocs.update"), validate.body(leadBulkBody), setLeadBulk);
 // campaign messages sent to this SPOC — CASPA's message history / "WhatsApp Msgs"
+router.get("/:id/calls", read, validate.params(idParams), listCalls);
+router.post("/:id/calls", authorize("spocs.update"), validate.request({ params: idParams, body: logCallBody }), logCall);
 router.get("/:id/messages", authorize("spocs.read"), validate.params(idParams), spocMessages);
 // raise a release (give up) or takeover (claim) request on this SPOC
 router.post("/:id/release-request", authorize("spocs.read"), validate.request({ params: idParams, body: releaseRequestBody }), raiseRelease);
