@@ -74,8 +74,12 @@ const SELECT = {
   }, {}),
 } satisfies Prisma.DeliveryTrackingSelect;
 
-/** the set of users the caller may see/▲touch: self, plus the reporting line for a manager */
-async function visibleUserIds(req: Request): Promise<string[]> {
+/**
+ * The users the caller may see/▲touch. A super-admin sees everyone (null = no restriction); a
+ * manager sees self + their reporting line; everyone else sees only themselves.
+ */
+async function visibleUserIds(req: Request): Promise<string[] | null> {
+  if (req.user.isSuperAdmin) return null;
   const ids = [req.user.id];
   const perms = await getUserPermissionMap(req.user);
   if (perms["clients.assign"]) {
@@ -91,7 +95,9 @@ export const getReport = async (req: Request, res: Response) => {
 
   const where: Prisma.DeliveryTrackingWhereInput = {
     tenantId: req.user.tenantId,
-    userId: q.userId && scope.includes(q.userId) ? q.userId : { in: scope },
+    ...(scope === null
+      ? q.userId ? { userId: q.userId } : {}
+      : { userId: q.userId && scope.includes(q.userId) ? q.userId : { in: scope } }),
     ...(q.year ? { year: q.year } : {}),
     ...(q.month ? { month: q.month } : {}),
     ...(q.week ? { week: q.week } : {}),
@@ -134,14 +140,14 @@ export const saveTracking = async (req: Request, res: Response) => {
 
   // you may file for yourself, or (as a manager) for someone in your reporting line
   const scope = await visibleUserIds(req);
-  if (!scope.includes(subject))
+  if (scope !== null && !scope.includes(subject))
     return res.status(403).json({ success: false, message: "You cannot file for that user." });
 
   const { userId: _u, year, month, week, remarks, crmUpdated, ...stages } = b;
   const data = { ...stages, crmUpdated, remarks: remarks ?? null };
 
   const row = await prisma.deliveryTracking.upsert({
-    where: { tenantId_userId_year_week: { tenantId: req.user.tenantId, userId: subject, year, week } },
+    where: { tenantId_userId_year_month_week: { tenantId: req.user.tenantId, userId: subject, year, month, week } },
     create: { tenantId: req.user.tenantId, userId: subject, createdById: req.user.id, year, month, week, ...data },
     update: { month, createdById: req.user.id, ...data },
     select: SELECT,
@@ -159,7 +165,7 @@ export const deleteTracking = async (req: Request, res: Response) => {
   if (!row) return res.status(404).json({ success: false, message: "Not found." });
 
   const scope = await visibleUserIds(req);
-  if (!scope.includes(row.userId))
+  if (scope !== null && !scope.includes(row.userId))
     return res.status(403).json({ success: false, message: "You cannot delete that row." });
 
   await prisma.deliveryTracking.delete({ where: { id } });

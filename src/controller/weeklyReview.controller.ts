@@ -19,25 +19,26 @@ import { getReportingLineIds } from "@/services/scope.service";
 
 const PERSON = { id: true, firstName: true, lastName: true } as const;
 
-/** the ISO week + year for a date (Mon-based, matches how the business counts weeks) */
-export function isoWeek(d = new Date()): { year: number; week: number } {
-  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  const day = t.getUTCDay() || 7;
-  t.setUTCDate(t.getUTCDate() + 4 - day);
-  const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
-  const week = Math.ceil(((t.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-  return { year: t.getUTCFullYear(), week };
+/**
+ * CASPA keeps the review per calendar MONTH and per WEEK-OF-MONTH (W1..W6), not per ISO week.
+ * The current period is this year, this month, and the week-of-month of today (ceil(day/7)).
+ */
+export function nowPeriod(d = new Date()): { year: number; month: number; week: number } {
+  return { year: d.getFullYear(), month: d.getMonth() + 1, week: Math.ceil(d.getDate() / 7) };
 }
 
-/** is this week in the past? past weeks are read-only — you don't rewrite a closed week */
-function isPast(year: number, week: number) {
-  const now = isoWeek();
-  return year < now.year || (year === now.year && week < now.week);
+/** is this period in the past? past periods are read-only — you don't rewrite a closed week */
+function isPast(year: number, month: number, week: number) {
+  const now = nowPeriod();
+  if (year !== now.year) return year < now.year;
+  if (month !== now.month) return month < now.month;
+  return week < now.week;
 }
 
 export const periodQuery = z.object({
   year: z.coerce.number().int().min(2020).max(2100).optional(),
-  week: z.coerce.number().int().min(1).max(53).optional(),
+  month: z.coerce.number().int().min(1).max(12).optional(),
+  week: z.coerce.number().int().min(1).max(6).optional(),
   userId: z.string().uuid().optional(),
 });
 
@@ -46,7 +47,8 @@ const money = z.coerce.number().min(0).max(1e14).default(0);
 export const weeklyReviewBody = z.object({
   businessUnitId: z.string().uuid(),
   year: z.coerce.number().int().min(2020).max(2100),
-  week: z.coerce.number().int().min(1).max(53),
+  month: z.coerce.number().int().min(1).max(12),
+  week: z.coerce.number().int().min(1).max(6),
   virtualMeetings: num,
   inpersonMeetings: num,
   emailsPlanned: num,
@@ -70,7 +72,7 @@ export const weeklyReviewBody = z.object({
 });
 
 const SELECT = {
-  id: true, userId: true, businessUnitId: true, year: true, week: true,
+  id: true, userId: true, businessUnitId: true, year: true, month: true, week: true,
   virtualMeetings: true, inpersonMeetings: true, emailsPlanned: true, dataGrabbing: true,
   proposalSubmittedNo: true, proposalSubmittedRs: true, proposalClosedNo: true, proposalClosedRs: true,
   nextVirtualMeetings: true, nextInpersonMeetings: true, nextEmailsPlanned: true, nextDataGrabbing: true,
@@ -83,26 +85,27 @@ const SELECT = {
 // ── GET /weekly-review — my reviews for a week (default: this week)
 export const getMyWeek = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof periodQuery>;
-  const now = isoWeek();
+  const now = nowPeriod();
   const year = q.year ?? now.year;
+  const month = q.month ?? now.month;
   const week = q.week ?? now.week;
   const userId = q.userId && q.userId !== req.user.id ? q.userId : req.user.id;
 
   const rows = await prisma.weeklyReview.findMany({
-    where: { userId, year, week },
+    where: { userId, year, month, week },
     select: SELECT,
     orderBy: { businessUnit: { name: "asc" } },
   });
-  res.json({ success: true, data: { year, week, readOnly: isPast(year, week), reviews: rows } });
+  res.json({ success: true, data: { year, month, week, readOnly: isPast(year, month, week), reviews: rows } });
 };
 
 // ── PUT /weekly-review — save one BU's review for a week
 export const saveWeek = async (req: Request, res: Response) => {
   const b = req.validatedBody as z.infer<typeof weeklyReviewBody>;
-  if (isPast(b.year, b.week))
+  if (isPast(b.year, b.month, b.week))
     return res.status(409).json({ success: false, code: "WEEK_CLOSED", message: "That week is closed and cannot be edited." });
 
-  const { businessUnitId, year, week, serviceLineData, closingNotes, remarks, status, ...metrics } = b;
+  const { businessUnitId, year, month, week, serviceLineData, closingNotes, remarks, status, ...metrics } = b;
   const data = {
     ...metrics,
     remarks: remarks ?? null,
@@ -112,15 +115,16 @@ export const saveWeek = async (req: Request, res: Response) => {
   };
   const row = await prisma.weeklyReview.upsert({
     where: {
-      tenantId_userId_year_week_businessUnitId: {
+      tenantId_userId_year_month_week_businessUnitId: {
         tenantId: req.user.tenantId,
         userId: req.user.id,
         year,
+        month,
         week,
         businessUnitId,
       },
     },
-    create: { tenantId: req.user.tenantId, userId: req.user.id, businessUnitId, year, week, ...data },
+    create: { tenantId: req.user.tenantId, userId: req.user.id, businessUnitId, year, month, week, ...data },
     update: data,
     select: SELECT,
   });
@@ -133,17 +137,18 @@ export const saveWeek = async (req: Request, res: Response) => {
 // already has for the week. Like CASPA, Step 1 (at least one BU) must exist first.
 export const consolidationBody = z.object({
   year: z.coerce.number().int().min(2020).max(2100),
-  week: z.coerce.number().int().min(1).max(53),
+  month: z.coerce.number().int().min(1).max(12),
+  week: z.coerce.number().int().min(1).max(6),
   closingNotes: z.record(z.string(), z.any()).nullable(),
 });
 
 export const saveConsolidation = async (req: Request, res: Response) => {
   const b = req.validatedBody as z.infer<typeof consolidationBody>;
-  if (isPast(b.year, b.week))
+  if (isPast(b.year, b.month, b.week))
     return res.status(409).json({ success: false, code: "WEEK_CLOSED", message: "That week is closed and cannot be edited." });
 
   const result = await prisma.weeklyReview.updateMany({
-    where: { tenantId: req.user.tenantId, userId: req.user.id, year: b.year, week: b.week },
+    where: { tenantId: req.user.tenantId, userId: req.user.id, year: b.year, month: b.month, week: b.week },
     data: {
       closingNotes: b.closingNotes === null ? Prisma.JsonNull : (b.closingNotes as Prisma.InputJsonValue),
     },
@@ -160,13 +165,15 @@ export const saveConsolidation = async (req: Request, res: Response) => {
 // ── GET /weekly-review/team — my team's reviews for a week, with the roll-up
 export const getTeamWeek = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof periodQuery>;
-  const now = isoWeek();
+  const now = nowPeriod();
   const year = q.year ?? now.year;
+  const month = q.month ?? now.month;
   const week = q.week ?? now.week;
-  const team = [req.user.id, ...(await getReportingLineIds(req.user.id))];
+  // a super-admin reviews everyone; a lead reviews their reporting line
+  const team = req.user.isSuperAdmin ? null : [req.user.id, ...(await getReportingLineIds(req.user.id))];
 
   const rows = await prisma.weeklyReview.findMany({
-    where: { userId: { in: team }, year, week },
+    where: { tenantId: req.user.tenantId, ...(team ? { userId: { in: team } } : {}), year, month, week },
     select: SELECT,
     orderBy: [{ user: { firstName: "asc" } }, { businessUnit: { name: "asc" } }],
   });
@@ -189,13 +196,39 @@ export const getTeamWeek = async (req: Request, res: Response) => {
     },
   );
 
-  // who on the team has not filled it in yet
-  const filed = new Set(rows.map((r) => r.userId));
-  const members = await prisma.user.findMany({
-    where: { id: { in: team }, isActive: true },
-    select: PERSON,
-  });
-  const missing = members.filter((m) => !filed.has(m.id));
+  // who on the team has not filled it in yet (only meaningful for a defined team, not all-tenant)
+  let missing: { id: string; firstName: string; lastName: string }[] = [];
+  if (team) {
+    const filed = new Set(rows.map((r) => r.userId));
+    const members = await prisma.user.findMany({
+      where: { id: { in: team }, isActive: true },
+      select: PERSON,
+    });
+    missing = members.filter((m) => !filed.has(m.id));
+  }
 
-  res.json({ success: true, data: { year, week, reviews: rows, total, missing } });
+  res.json({ success: true, data: { year, month, week, reviews: rows, total, missing } });
+};
+
+// ── GET /weekly-review/periods — the (year, month) periods that have data, newest first.
+// Lets the page open on a month that actually has reviews instead of an empty current week.
+export const getPeriods = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as z.infer<typeof periodQuery>;
+  const where: Prisma.WeeklyReviewWhereInput = { tenantId: req.user.tenantId };
+  if (!req.user.isSuperAdmin) {
+    const team = [req.user.id, ...(await getReportingLineIds(req.user.id))];
+    where.userId = { in: team };
+  } else if (q.userId) {
+    where.userId = q.userId;
+  }
+  const rows = await prisma.weeklyReview.groupBy({
+    by: ["year", "month"],
+    where,
+    _count: true,
+    orderBy: [{ year: "desc" }, { month: "desc" }],
+  });
+  res.json({
+    success: true,
+    data: rows.map((r) => ({ year: r.year, month: r.month, count: r._count })),
+  });
 };

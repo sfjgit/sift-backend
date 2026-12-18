@@ -11,6 +11,7 @@ import { validate } from "@/validators/validator";
 import {
   consolidationBody,
   getMyWeek,
+  getPeriods,
   getTeamWeek,
   periodQuery,
   saveConsolidation,
@@ -23,6 +24,8 @@ router.use(authenticateUser);
 const read = authorize("clients.read");
 
 router.get("/", read, validate.query(periodQuery), getMyWeek);
+// the (year, month) periods that have data — so the page can open where data exists
+router.get("/periods", read, validate.query(periodQuery), getPeriods);
 router.put("/", read, validate.body(weeklyReviewBody), saveWeek);
 // the week's narrative consolidation (CASPA Step 2) — one write for the whole week
 router.put("/consolidation", read, validate.body(consolidationBody), saveConsolidation);

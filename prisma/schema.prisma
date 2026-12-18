@@ -2691,9 +2691,11 @@ model WeeklyReview {
   businessUnitId String
   businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
 
-  /// the week this is for — ISO week number and its year (so weeks sort and group cleanly)
-  year Int
-  week Int
+  /// the period this is for. CASPA keeps the review per MONTH and per WEEK-OF-MONTH (W1..W6),
+  /// not per ISO week — so month (1..12) is part of the key and `week` is the week within it.
+  year  Int
+  month Int @default(0)
+  week  Int
 
   // ── this week, done ──
   virtualMeetings     Int     @default(0)
@@ -2726,10 +2728,10 @@ model WeeklyReview {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([tenantId, userId, year, week, businessUnitId])
-  @@index([tenantId, year, week])
-  @@index([userId, year, week])
-  @@index([businessUnitId, year, week])
+  @@unique([tenantId, userId, year, month, week, businessUnitId])
+  @@index([tenantId, year, month, week])
+  @@index([userId, year, month, week])
+  @@index([businessUnitId, year, month, week])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2828,8 +2830,8 @@ model DeliveryTracking {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([tenantId, userId, year, week])
-  @@index([tenantId, year, week])
+  @@unique([tenantId, userId, year, month, week])
+  @@index([tenantId, year, month, week])
   @@index([tenantId, year, month])
-  @@index([userId, year, week])
+  @@index([userId, year, month, week])
 }
