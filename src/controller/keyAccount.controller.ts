@@ -80,11 +80,14 @@ async function meetingRollup(clientIds: string[]) {
         acc.nextMeetingAt = r.dueAt;
     }
     acc.revenueRs += Number(r.meeting?.revenueAmountRs ?? 0);
-    // what is still on the table — a lost or completed proposal is not outstanding
-    const ps = r.meeting?.proposalStatus ?? "";
-    if (r.meeting?.proposalAmountRs) {
+    // CASPA tracks a proposal by its status, not a separate amount — a meeting with a
+    // proposalStatus is a proposal shared, and the money on it is this meeting's revenue.
+    const ps = (r.meeting?.proposalStatus ?? "").trim();
+    if (ps) {
       acc.proposalsShared += 1;
-      if (!/lost|completed/i.test(ps)) acc.proposalRs += Number(r.meeting.proposalAmountRs);
+      // what is still on the table — a lost / completed / closed proposal is not outstanding
+      if (!/lost|completed|closed/i.test(ps))
+        acc.proposalRs += Number(r.meeting?.revenueAmountRs ?? 0);
     }
     out.set(r.clientId, acc);
   }
@@ -296,12 +299,14 @@ export const keyAccountAnalytics = async (req: Request, res: Response) => {
         FROM "WorkTask" t
        WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) AND t."dueAt" IS NOT NULL ${dueWindow}
        GROUP BY 1 ORDER BY 1 ASC`,
-    // Proposals tab — value on the table by status
+    // Proposals tab — revenue on the table by proposal status (CASPA keeps the money on
+    // the meeting, not a separate proposal amount)
     prisma.$queryRaw<Row[]>`
-      SELECT COALESCE(NULLIF(btrim(m."proposalStatus"), ''), 'No status') AS label,
-             COALESCE(SUM(m."proposalAmountRs"), 0)::float8 AS value
+      SELECT btrim(m."proposalStatus") AS label,
+             COALESCE(SUM(m."revenueAmountRs"), 0)::float8 AS value
         FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
-       WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) AND m."proposalAmountRs" IS NOT NULL ${dueWindow}
+       WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql})
+         AND NULLIF(btrim(m."proposalStatus"), '') IS NOT NULL ${dueWindow}
        GROUP BY 1 ORDER BY 2 DESC`,
     // Key Account SPOCs tab — do the starred SPOCs have a sales owner?
     prisma.$queryRaw<Row[]>`
@@ -317,7 +322,8 @@ export const keyAccountAnalytics = async (req: Request, res: Response) => {
         (SELECT COUNT(*) FROM "ClientSpoc" WHERE "clientId" IN (${idSql}))::int AS spocs,
         (SELECT COUNT(*) FROM "WorkTask" t WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) ${dueWindow})::int AS meetings,
         (SELECT COUNT(*) FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
-           WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) AND m."proposalAmountRs" IS NOT NULL ${dueWindow})::int AS proposals,
+           WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql})
+             AND NULLIF(btrim(m."proposalStatus"), '') IS NOT NULL ${dueWindow})::int AS proposals,
         (SELECT COUNT(*) FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
            WHERE t.kind = 'MEETING' AND t."clientId" IN (${idSql}) ${dueWindow}
              AND (m."proposalStatus" ILIKE '%deal closed%' OR m."proposalStatus" ILIKE '%completed%'))::int AS closed`,
