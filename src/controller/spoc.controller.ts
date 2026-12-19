@@ -442,7 +442,7 @@ export const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Pris
         ...(q.ids?.length && { id: { in: q.ids } }),
         ...(q.clientId && { clientId: q.clientId }),
         ...(q.handlerId?.length && { handlerId: { in: q.handlerId } }),
-        ...(q.assignedTo?.length && { client: { deletedAt: null, assignments: { some: { endedAt: null, userId: { in: q.assignedTo } } } } }),
+        ...(q.assignedTo?.length && { client: { deletedAt: null, assignments: { some: { endedAt: null, role: "SALES", userId: { in: q.assignedTo } } } } }),
         ...((q.modFrom || q.modTo) && {
           updatedAt: {
             ...(q.modFrom && { gte: new Date(`${q.modFrom}T00:00:00+05:30`) }),
@@ -654,7 +654,7 @@ const rowExtras = async (spocs: { id: string; client: { id: string } }[]) => {
   const clientIds = [...new Set(spocs.map((s) => s.client.id))];
   const [assign, notes, latest, tasks, ids] = await Promise.all([
     prisma.clientAssignment.findMany({
-      where: { clientId: { in: clientIds }, endedAt: null },
+      where: { clientId: { in: clientIds }, endedAt: null, role: "SALES" },
       select: { clientId: true, user: { select: { id: true, firstName: true, lastName: true } } },
     }),
     prisma.clientNote.groupBy({ by: ["spocId"], where: { spocId: { in: spocIds } }, _count: true }),

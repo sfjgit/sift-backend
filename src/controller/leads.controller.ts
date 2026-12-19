@@ -76,7 +76,7 @@ export const getLeads = async (req: Request, res: Response) => {
         select: {
           id: true,
           name: true,
-          assignments: { where: { endedAt: null }, select: { user: USER } },
+          assignments: { where: { endedAt: null, role: "SALES" }, select: { user: USER } },
         },
       },
       campaignRecipients: {
@@ -284,7 +284,7 @@ export const lookupSpocByEmail = async (req: Request, res: Response) => {
         select: {
           id: true,
           name: true,
-          assignments: { where: { endedAt: null }, select: { user: USER } },
+          assignments: { where: { endedAt: null, role: "SALES" }, select: { user: USER } },
         },
       },
     },
@@ -376,7 +376,7 @@ const saveManual = async (req: Request, id: string | null) => {
     let assigned = false;
     if (b.spocById) {
       const has = await tx.clientAssignment.findFirst({
-        where: { clientId: spoc.clientId, userId: b.spocById, endedAt: null },
+        where: { clientId: spoc.clientId, userId: b.spocById, endedAt: null, role: "SALES" },
         select: { id: true },
       });
       if (!has) {
@@ -386,6 +386,7 @@ const saveManual = async (req: Request, id: string | null) => {
             userId: b.spocById,
             assignedById: req.user.id,
             note: "Pre MQL added",
+            role: "SALES",
           },
         });
         assigned = true;

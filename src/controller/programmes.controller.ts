@@ -192,7 +192,7 @@ export const csrSpentClients = async (req: Request, res: Response) => {
           id: true,
           name: true,
           legacyCaspaId: true,
-          assignments: { where: { endedAt: null }, select: { user: { select: { firstName: true, lastName: true } } } },
+          assignments: { where: { endedAt: null, role: "SALES" }, select: { user: { select: { firstName: true, lastName: true } } } },
         },
       })
     : [];

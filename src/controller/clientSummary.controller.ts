@@ -110,7 +110,7 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
           take: 1,
           select: { authorisedCapitalRs: true },
         },
-        assignments: { where: { endedAt: null }, select: { user: { select: { firstName: true, lastName: true } } } },
+        assignments: { where: { endedAt: null, role: "SALES" }, select: { user: { select: { firstName: true, lastName: true } } } },
       },
     }),
     spocIds.length

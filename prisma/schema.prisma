@@ -828,6 +828,11 @@ model ClientKeyAccount {
   @@index([userId])
 }
 
+enum ClientAssignmentRole {
+  SALES
+  DEVELOPER
+}
+
 model ClientAssignment {
   id           String @id @default(uuid())
   clientId     String
@@ -840,6 +845,9 @@ model ClientAssignment {
   note       String?
   assignedAt DateTime  @default(now())
   endedAt    DateTime?
+  /// CASPA: SALES = "Assigned Sales" (tbl_csr.assign_sales / assign_csr); DEVELOPER = assign_to (usertype 35,
+  /// finds the SPOCs). Both give access to the client; only SALES shows as Assigned Sales.
+  role       ClientAssignmentRole @default(SALES)
 
   @@index([clientId, endedAt])
   @@index([userId, endedAt])

@@ -76,7 +76,8 @@ const CLIENT_LIST_SELECT = {
   // who works the client (set by super admin / clients.assign)
   assignments: {
     where: { endedAt: null },
-    select: { assignedAt: true, user: { select: PERSON } },
+    // role: SALES = CASPA "Assigned Sales", DEVELOPER = CASPA assign_to (finds SPOCs)
+    select: { assignedAt: true, role: true, user: { select: PERSON } },
     orderBy: { assignedAt: "asc" },
   },
   // primary address for the list row

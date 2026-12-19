@@ -81,7 +81,7 @@ export const getCallPriority = async (req: Request, res: Response) => {
     ...(await spocScopeWhere(req.user, req.scope!)),
     ...ownerFilter(req, q.userId),
     phone: { not: null },
-    client: { assignments: { some: { endedAt: null } } },
+    client: { assignments: { some: { endedAt: null, role: "SALES" } } },
   };
 
   const sends = await prisma.campaignRecipient.findMany({
@@ -106,7 +106,7 @@ export const getCallPriority = async (req: Request, res: Response) => {
           client: {
             select: {
               id: true, name: true,
-              assignments: { where: { endedAt: null }, select: { user: USER } },
+              assignments: { where: { endedAt: null, role: "SALES" }, select: { user: USER } },
             },
           },
           _count: { select: { callEvents: true } },
@@ -272,7 +272,7 @@ export const callsWaitingFor = async (req: Request) => {
       spoc: {
         handlerId: req.user.id,
         phone: { not: null },
-        client: { assignments: { some: { endedAt: null } } },
+        client: { assignments: { some: { endedAt: null, role: "SALES" } } },
         OR: [{ lastCallAt: null }, { lastCallAt: { lt: from } }],
       },
     },

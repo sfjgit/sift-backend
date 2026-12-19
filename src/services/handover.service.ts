@@ -191,16 +191,19 @@ export async function handOver(actor: { id: string; firstName: string; lastName:
       // ── clients: the old person comes off; the receiver goes on (unless already on it)
       const cAs = await tx.clientAssignment.findMany({
         where: { userId: fromUserId, endedAt: null, clientId: { in: input.clientIds } },
-        select: { id: true, clientId: true },
+        select: { id: true, clientId: true, role: true },
       });
-      const clientIds = cAs.map((a) => a.clientId);
+      // a person can be on a client as Assigned Sales AND as developer: each role moves as it is
+      const clientIds = [...new Set(cAs.map((a) => a.clientId))];
       if (cAs.length) {
         await tx.clientAssignment.updateMany({ where: { id: { in: cAs.map((a) => a.id) } }, data: { endedAt: now } });
-        const had = new Set(
-          (await tx.clientAssignment.findMany({ where: { userId: to.id, endedAt: null, clientId: { in: clientIds } }, select: { clientId: true } })).map((a) => a.clientId),
-        );
+        const recv = await tx.clientAssignment.findMany({ where: { userId: to.id, endedAt: null, clientId: { in: clientIds } }, select: { clientId: true, role: true } });
+        const had = new Set(recv.map((a) => a.clientId));
+        const hadRole = new Set(recv.map((a) => `${a.clientId}|${a.role}`));
         await tx.clientAssignment.createMany({
-          data: clientIds.filter((id) => !had.has(id)).map((clientId) => ({ clientId, userId: to.id, assignedById: actor.id, assignedAt: now, note: note ?? label })),
+          data: cAs
+            .filter((a) => !hadRole.has(`${a.clientId}|${a.role}`))
+            .map((a) => ({ clientId: a.clientId, userId: to.id, role: a.role, assignedById: actor.id, assignedAt: now, note: note ?? label })),
         });
         for (const clientId of clientIds) items.push({ handoverId: handover.id, kind: "CLIENT", refId: clientId, clientId, receiverHadIt: had.has(clientId) });
         await tx.clientActivity.createMany({
@@ -310,7 +313,11 @@ export async function reverseItem(actor: { id: string }, itemId: string) {
         if (!item.receiverHadIt)
           await tx.clientAssignment.updateMany({ where: { clientId: item.refId, userId: toUserId, endedAt: null }, data: { endedAt: now } });
         const back = await tx.clientAssignment.findFirst({ where: { clientId: item.refId, userId: fromUserId, endedAt: null } });
-        if (!back) await tx.clientAssignment.create({ data: { clientId: item.refId, userId: fromUserId, assignedById: actor.id, assignedAt: now, note: label } });
+        if (!back) {
+          // put them back in the role they had (Assigned Sales or developer)
+          const last = await tx.clientAssignment.findFirst({ where: { clientId: item.refId, userId: fromUserId, endedAt: { not: null } }, orderBy: { endedAt: "desc" }, select: { role: true } });
+          await tx.clientAssignment.create({ data: { clientId: item.refId, userId: fromUserId, role: last?.role ?? "SALES", assignedById: actor.id, assignedAt: now, note: label } });
+        }
         await tx.clientActivity.create({ data: { clientId: item.refId, actorId: actor.id, type: "CLIENT_ASSIGNED", summary: label, meta: { handover: true, reversed: true, itemId: item.id } } });
         done.clients++;
       } else {

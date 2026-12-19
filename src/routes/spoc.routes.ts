@@ -2,6 +2,7 @@
 // Path: src/routes/spoc.routes.ts
 
 import { Router } from "express";
+import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
 import { authorize } from "@/middleware/authorize";
@@ -65,6 +66,9 @@ router.get("/stats", read, validate.query(listSpocsQuery), spocStats);
 router.get("/breakdown", authorize("spocs.read"), validate.query(breakdownQuery), spocBreakdown);
 // CASPA csrListOverlay: clients behind the filtered SPOCs with their CSR Spent (picked FY, else latest)
 router.get("/csr-spent", authorize("client_financials.read"), validate.query(csrSpentQuery), csrSpentClients);
+// CASPA 🧭 Assigned Report: Sales Person × Client Category × Developer (+ the SPOCs behind a number)
+router.get("/assigned-report", authorize("spocs.read"), validate.query(assignedReportQuery), assignedReport);
+router.post("/assigned-report/spocs", authorize("spocs.read"), validate.request({ query: assignedReportQuery, body: assignedSpocsBody }), assignedReportSpocs);
 router.get("/client-summary", authorize("spocs.read"), validate.query(clientSummaryQuery), clientSummary);
 router.get("/client-summary/export", authorize("spocs.export"), validate.query(clientSummaryExportQuery), exportClientSummary);
 router.get("/export", authorize("spocs.export"), validate.query(listSpocsQuery.omit({ page: true, limit: true })), exportSpocs);

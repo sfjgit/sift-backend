@@ -45,8 +45,9 @@ const applyAssignment = async (
   note: string | null,
   names: Map<string, string>,
 ) => {
+  // the assign dialogs edit CASPA's "Assigned Sales"; developer rows (assign_to) are left alone
   const active = await tx.clientAssignment.findMany({
-    where: { clientId: client.id, endedAt: null },
+    where: { clientId: client.id, endedAt: null, role: "SALES" },
     select: { id: true, userId: true },
   });
   const has = new Set(active.map((a) => a.userId));
@@ -58,7 +59,7 @@ const applyAssignment = async (
   }
   if (toAdd.length) {
     await tx.clientAssignment.createMany({
-      data: toAdd.map((userId) => ({ clientId: client.id, userId, assignedById: req.user.id, note })),
+      data: toAdd.map((userId) => ({ clientId: client.id, userId, assignedById: req.user.id, note, role: "SALES" as const })),
     });
   }
   if (toAdd.length || toEnd.length) {
@@ -100,7 +101,7 @@ export const listClientAssignments = async (req: Request, res: Response) => {
   if (!client) throw notFound("Client");
   const rows = await prisma.clientAssignment.findMany({
     where: { clientId: id },
-    select: { id: true, note: true, assignedAt: true, endedAt: true, user: { select: PERSON }, assignedBy: { select: PERSON } },
+    select: { id: true, note: true, role: true, assignedAt: true, endedAt: true, user: { select: PERSON }, assignedBy: { select: PERSON } },
     orderBy: [{ endedAt: { sort: "desc", nulls: "first" } }, { assignedAt: "desc" }],
   });
   res.json({ success: true, data: rows });
@@ -117,7 +118,7 @@ export const setClientAssignments = async (req: Request, res: Response) => {
   if (!client) throw notFound("Client");
   await assertAssignable(req, body.userIds);
 
-  const current = await prisma.clientAssignment.findMany({ where: { clientId: id, endedAt: null }, select: { userId: true } });
+  const current = await prisma.clientAssignment.findMany({ where: { clientId: id, endedAt: null, role: "SALES" }, select: { userId: true } });
   const remove = current.map((c) => c.userId).filter((u) => !body.userIds.includes(u));
   // removing someone outside your team is as much a change as adding them
   if (remove.length) await assertAssignable(req, remove);
@@ -143,7 +144,7 @@ export const bulkAssignClients = async (req: Request, res: Response) => {
 
   const clients = await prisma.client.findMany({
     where: { id: { in: body.clientIds }, deletedAt: null, ...(await clientScopeWhere(req.user, req.scope!)) },
-    select: { id: true, name: true, assignments: { where: { endedAt: null }, select: { userId: true } } },
+    select: { id: true, name: true, assignments: { where: { endedAt: null, role: "SALES" }, select: { userId: true } } },
   });
   const extra = body.mode === "replace"
     ? [...new Set(clients.flatMap((c) => c.assignments.map((a) => a.userId)))].filter((u) => !body.userIds.includes(u))
