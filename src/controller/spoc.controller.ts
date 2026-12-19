@@ -11,6 +11,7 @@ import { logClientActivity } from "@/services/clientActivity.service";
 import { toNameKey } from "@/utils/names";
 import { notifyUsers } from "@/services/notification.service";
 import { clientFilterWhere } from "@/controller/spocClientFilters";
+import { idsetWhere } from "@/controller/spocIdList.controller";
 import { emailUsers, workEmailHtml } from "@/services/email.service";
 import type { PermissionMap } from "@/services/permission.service";
 import { definedOnly, pageMeta, toSkipTake } from "@/utils/pagination";
@@ -440,6 +441,7 @@ export const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Pris
       ...(await contactChips(q)),
       ...chipWhere(q),
       ...(await clientFilterWhere(q)),
+      ...(q.idset ? [await idsetWhere(req, q.idset)] : []),
       ...(segmentWhere(q.segment) ? [segmentWhere(q.segment)!] : []),
       {
         isActive: q.isActive,

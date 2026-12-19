@@ -454,6 +454,8 @@ export const listSpocsQuery = z.object({
   segment: z.enum(["it", "nonit", "itexp", "impl", "donor"]).optional(),
   // an explicit list, handed over from the workspace's ticked rows
   ids: csvIds,
+  // CASPA's "Client / SPOC IDs" upload (id_upload): a saved SpocIdList of the asker's
+  idset: z.string().uuid().optional(),
   // ── the filter panel (CASPA's `f_*` set) ──
   // the two mini charts beside the cards drill down through the first two
   state: csv(z.string().trim().min(1)),

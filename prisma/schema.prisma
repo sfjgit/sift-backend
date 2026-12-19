@@ -3035,3 +3035,19 @@ model PreMqlEntry {
   @@index([tenantId, deletedAt, receivedAt])
   @@index([spocId])
 }
+
+/// CASPA's "Client / SPOC IDs" upload filter (id_upload): a list one person uploaded, kept for a
+/// day. The workspace sends ?idset=<id>; a SPOC shows when its client OR the SPOC itself is listed.
+/// Only its uploader can use it, and it only ever narrows their own scope.
+model SpocIdList {
+  id        String   @id @default(uuid())
+  tenantId  String
+  userId    String
+  name      String
+  clientIds String[] @default([])
+  spocIds   String[] @default([])
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([userId])
+}
