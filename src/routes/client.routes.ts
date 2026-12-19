@@ -3,6 +3,7 @@
 
 import { clientHistory, journeyQuery } from "@/controller/journey.controller";
 import { Router } from "express";
+import { clientProgrammes, programmeClients, programmeClientsQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
 import { authorize, requireSuperAdmin } from "@/middleware/authorize";
 import { validate, idParams } from "@/validators/validator";
@@ -124,6 +125,10 @@ router.patch(
 router.post("/assign", authorize("clients.assign"), validate.body(bulkAssignBody), bulkAssignClients);
 // the 3D office map — before /:id so "map" isn't read as an id
 router.get("/map", read, getClientMap);
+// CASPA program_clients: CSR-list clients with / without Skilling or Placement (CSV for admins)
+router.get("/programmes", read, validate.query(programmeClientsQuery), programmeClients);
+// CASPA client_programs: one client's Skilling Programs + Placement Execution
+router.get("/:id/programmes", read, validate.params(idParams), clientProgrammes);
 // the nested data behind an export (extra sheets) — read-only
 // exports are for the super admin only
 router.post("/export-details", read, requireSuperAdmin, getExportDetails);

@@ -2,6 +2,7 @@
 // Path: src/routes/spoc.routes.ts
 
 import { Router } from "express";
+import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
 import { authorize } from "@/middleware/authorize";
 import { validate, idParams } from "@/validators/validator";
@@ -62,6 +63,8 @@ router.get("/stats", read, validate.query(listSpocsQuery), spocStats);
 // CASPA "Summary": the filtered SPOC slice grouped by client (+ its CSV export)
 // CASPA breakdown cards: SPOCs · Clients · Camp C · Camp S · WA by category / state / CSR category
 router.get("/breakdown", authorize("spocs.read"), validate.query(breakdownQuery), spocBreakdown);
+// CASPA csrListOverlay: clients behind the filtered SPOCs with their CSR Spent (picked FY, else latest)
+router.get("/csr-spent", authorize("client_financials.read"), validate.query(csrSpentQuery), csrSpentClients);
 router.get("/client-summary", authorize("spocs.read"), validate.query(clientSummaryQuery), clientSummary);
 router.get("/client-summary/export", authorize("spocs.export"), validate.query(clientSummaryExportQuery), exportClientSummary);
 router.get("/export", authorize("spocs.export"), validate.query(listSpocsQuery.omit({ page: true, limit: true })), exportSpocs);
