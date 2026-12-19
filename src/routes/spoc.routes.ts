@@ -9,10 +9,12 @@ import { leadBody, leadBulkBody, setLead, setLeadBulk, spocMessages } from "@/co
 import { raiseRelease, releaseRequestBody } from "@/controller/spocRelease.controller";
 import { listCalls, logCall, logCallBody } from "@/controller/callPriority.controller";
 import {
+  breakdownQuery,
   clientSummary,
   clientSummaryExportQuery,
   clientSummaryQuery,
   exportClientSummary,
+  spocBreakdown,
 } from "@/controller/clientSummary.controller";
 import {
   assignSpocBody,
@@ -57,6 +59,8 @@ router.use(authenticateUser);
 router.get("/", read, validate.query(listSpocsQuery), listSpocs);
 router.get("/stats", read, validate.query(listSpocsQuery), spocStats);
 // CASPA "Summary": the filtered SPOC slice grouped by client (+ its CSV export)
+// CASPA breakdown cards: SPOCs · Clients · Camp C · Camp S · WA by category / state / CSR category
+router.get("/breakdown", authorize("spocs.read"), validate.query(breakdownQuery), spocBreakdown);
 router.get("/client-summary", authorize("spocs.read"), validate.query(clientSummaryQuery), clientSummary);
 router.get("/client-summary/export", authorize("spocs.export"), validate.query(clientSummaryExportQuery), exportClientSummary);
 router.get("/export", authorize("spocs.export"), validate.query(listSpocsQuery.omit({ page: true, limit: true })), exportSpocs);

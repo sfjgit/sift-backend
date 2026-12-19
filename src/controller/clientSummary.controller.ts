@@ -17,7 +17,8 @@ import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
  */
 const SORTS = [
   "clientId", "sales", "state", "baseLocation", "clientName", "industry", "category",
-  "authorisedCapital", "spocs", "withEmail", "withMobile", "withBoth", "campaigns", "whatsapp",
+  "authorisedCapital", "itExpenses", "spocs", "withEmail", "withMobile", "withBoth", "campaigns", "whatsapp",
+  "skilling", "placement",
 ] as const;
 
 const base = listSpocsQuery.omit({ sortBy: true, sortDir: true, page: true, limit: true });
@@ -45,6 +46,10 @@ export interface SummaryRow {
   category: string | null;
   csrSpentRs: number | null;
   authorisedCapitalRs: number | null;
+  authorisedCategory: string | null;
+  itExpenses: string | null;
+  skilling: number;
+  placement: number;
   spocs: number;
   withEmail: number;
   withMobile: number;
@@ -83,7 +88,16 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
         name: true,
         legacyCaspaId: true,
         company: { select: { industry: { select: { label: true } }, category: { select: { label: true } } } },
-        csr: { select: { latestSpentRs: true } },
+        csr: {
+          select: {
+            latestSpentRs: true,
+            caspaBaseLocation: true,
+            authorisedCategory: true,
+            itExpenses: true,
+            skillingPrograms: true,
+            placementPrograms: true,
+          },
+        },
         locations: {
           where: { isActive: true },
           orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
@@ -122,12 +136,17 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
       name: c?.name ?? "—",
       sales: (c?.assignments ?? []).map((a) => [a.user.firstName, a.user.lastName].filter(Boolean).join(" ")),
       state: loc?.state ?? null,
-      baseLocation: loc?.city ?? loc?.district ?? null,
+      // CASPA's own base_location text first; the main office city until it is migrated
+      baseLocation: c?.csr?.caspaBaseLocation ?? loc?.city ?? loc?.district ?? null,
       industry: c?.company?.industry?.label ?? null,
       category: c?.company?.category?.label ?? null,
       csrSpentRs: c?.csr?.latestSpentRs != null ? Number(c.csr.latestSpentRs) : null,
       authorisedCapitalRs:
         c?.corporateFinancials[0]?.authorisedCapitalRs != null ? Number(c.corporateFinancials[0].authorisedCapitalRs) : null,
+      authorisedCategory: c?.csr?.authorisedCategory ?? null,
+      itExpenses: c?.csr?.itExpenses ?? null,
+      skilling: Array.isArray(c?.csr?.skillingPrograms) ? c.csr.skillingPrograms.length : 0,
+      placement: Array.isArray(c?.csr?.placementPrograms) ? c.csr.placementPrograms.length : 0,
       spocs: g._count._all,
       withEmail: emM.get(g.clientId) ?? 0,
       withMobile: mobM.get(g.clientId) ?? 0,
@@ -145,7 +164,14 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
     clientName: (r) => r.name,
     industry: (r) => r.industry,
     category: (r) => r.category,
-    authorisedCapital: (r) => r.authorisedCapitalRs,
+    // CASPA keeps it as a rupee figure in text; sort it as a number when it is one
+    authorisedCapital: (r) => {
+      const n = r.authorisedCategory ? Number(r.authorisedCategory.replace(/[,\s]/g, "")) : NaN;
+      return Number.isFinite(n) ? n : r.authorisedCapitalRs ?? r.authorisedCategory;
+    },
+    itExpenses: (r) => r.itExpenses,
+    skilling: (r) => r.skilling,
+    placement: (r) => r.placement,
     spocs: (r) => r.spocs,
     withEmail: (r) => r.withEmail,
     withMobile: (r) => r.withMobile,
@@ -167,6 +193,18 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
   return { rows, totalSpocs: rows.reduce((n, r) => n + r.spocs, 0) };
 };
 
+let availCache: { at: number; v: { itExpenses: boolean; skilling: boolean; placement: boolean } } | null = null;
+const available = async () => {
+  if (availCache && Date.now() - availCache.at < 10 * 60_000) return availCache.v;
+  const [it, sk, pl] = await Promise.all([
+    prisma.clientCsr.count({ where: { itExpenses: { not: null } } }),
+    prisma.clientCsr.count({ where: { skillingPrograms: { not: Prisma.DbNull } } }),
+    prisma.clientCsr.count({ where: { placementPrograms: { not: Prisma.DbNull } } }),
+  ]);
+  availCache = { at: Date.now(), v: { itExpenses: it > 0, skilling: sk > 0, placement: pl > 0 } };
+  return availCache.v;
+};
+
 export const clientSummary = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof clientSummaryQuery>;
   const { rows, totalSpocs } = await buildRows(req, q);
@@ -183,7 +221,11 @@ export const clientSummary = async (req: Request, res: Response) => {
         withBoth: sum((r) => r.withBoth),
         campaigns: sum((r) => r.campaigns),
         whatsapp: sum((r) => r.whatsapp),
+        skilling: sum((r) => r.skilling),
+        placement: sum((r) => r.placement),
       },
+      // CASPA PROGRAM_AVAILABLE / capSel: a column shows only when there is data behind it
+      available: await available(),
       meta: pageMeta(rows.length, q.page, q.limit),
     },
   });
@@ -199,16 +241,68 @@ export const exportClientSummary = async (req: Request, res: Response) => {
   };
   const head = [
     "Client ID", "Assigned Sales", "State", "Base Location", "Client Name", "Industry", "CSR Spent Category",
-    "CSR Spent (Rs)", "Authorised Capital (Rs)", "SPOC Count", "With Email", "With Mobile", "Email & Mobile",
-    "Campaigns", "WhatsApp",
+    "CSR Spent (Rs)", "Authorised Category", "Authorised Capital (Rs)", "IT Expenses", "SPOC Count", "With Email",
+    "With Mobile", "Email & Mobile", "Campaigns", "WhatsApp", "Skilling", "Placement",
   ];
   const lines = rows.map((r) =>
     [
       r.caspaId, r.sales.join("; "), r.state, r.baseLocation, r.name, r.industry, r.category, r.csrSpentRs,
-      r.authorisedCapitalRs, r.spocs, r.withEmail, r.withMobile, r.withBoth, r.campaigns, r.whatsapp,
+      r.authorisedCategory, r.authorisedCapitalRs, r.itExpenses, r.spocs, r.withEmail, r.withMobile, r.withBoth,
+      r.campaigns, r.whatsapp, r.skilling, r.placement,
     ].map(cell).join(","),
   );
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="client-summary-${new Date().toISOString().slice(0, 10)}.csv"`);
   res.send("﻿" + [head.join(","), ...lines].join("\n"));
+};
+
+/**
+ * CASPA's three breakdown cards (combined_spoc_dashboard.php b2ispoc_getStatsOnePass): the
+ * filtered SPOC slice by client category, state or CSR category. Each row: SPOCs, Clients,
+ * Camp C (clients with a SPOC in an email campaign), Camp S (SPOCs in an email campaign),
+ * WA (SPOCs a WhatsApp went out to).
+ */
+export const breakdownQuery = base.extend({
+  by: z.enum(["category", "state", "csrCategory"]).default("category"),
+});
+
+export const spocBreakdown = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as z.infer<typeof breakdownQuery>;
+  const where = await spocListWhere(req, { ...EMPTY_LIST_QUERY, ...q } as unknown as ListSpocsQuery);
+  const ids = (await prisma.clientSpoc.findMany({ where, select: { id: true } })).map((s) => s.id);
+  if (!ids.length) return res.json({ success: true, data: [] });
+
+  const dim =
+    q.by === "category"
+      ? Prisma.sql`COALESCE(l.id, '') AS key, COALESCE(NULLIF(btrim(l.label), ''), 'Uncategorised') AS label`
+      : q.by === "state"
+        ? Prisma.sql`COALESCE(NULLIF(btrim(s.state), ''), 'Not recorded') AS key, COALESCE(NULLIF(btrim(s.state), ''), 'Not recorded') AS label`
+        : Prisma.sql`COALESCE(NULLIF(btrim(cs."caspaCsrCategory"), ''), 'N/A') AS key, COALESCE(NULLIF(btrim(cs."caspaCsrCategory"), ''), 'N/A') AS label`;
+
+  const rows = await prisma.$queryRaw<
+    { key: string; label: string; spocs: number; clients: number; campC: number; campS: number; wa: number }[]
+  >`
+    WITH m AS (
+      SELECT DISTINCT r."spocId" FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
+       WHERE c.channel = 'EMAIL' AND r."spocId" = ANY(${ids})
+    ), w AS (
+      SELECT DISTINCT r."spocId" FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
+       WHERE c.channel = 'WHATSAPP' AND r."sentAt" IS NOT NULL AND r."spocId" = ANY(${ids})
+    )
+    SELECT ${dim},
+           COUNT(*)::int AS spocs,
+           COUNT(DISTINCT s."clientId")::int AS clients,
+           COUNT(DISTINCT s."clientId") FILTER (WHERE m."spocId" IS NOT NULL)::int AS "campC",
+           COUNT(m."spocId")::int AS "campS",
+           COUNT(w."spocId")::int AS wa
+      FROM "ClientSpoc" s
+      LEFT JOIN m ON m."spocId" = s.id
+      LEFT JOIN w ON w."spocId" = s.id
+      LEFT JOIN "ClientRegistration" reg ON reg."clientId" = s."clientId"
+      LEFT JOIN "Lookup" l ON l.id = reg."categoryId"
+      LEFT JOIN "ClientCsr" cs ON cs."clientId" = s."clientId"
+     WHERE s.id = ANY(${ids})
+     GROUP BY 1, 2
+     ORDER BY 3 DESC`;
+  res.json({ success: true, data: rows });
 };

@@ -2323,6 +2323,14 @@ model ClientCsr {
   /// newest FY with a CSR spent figure + that figure — kept by csrSnapshot.service from ClientCsrFinancial
   latestFy          String?
   latestSpentRs     Decimal? @db.Decimal(16, 2)
+
+  // CASPA tbl_csr columns its Summary shows, kept as CASPA wrote them (19 Dec 2026)
+  caspaBaseLocation  String?
+  caspaCsrCategory   String? // CASPA tbl_csr.csr_category band (">20 Lac <50 Lac"), its third breakdown card
+  authorisedCategory String? // CASPA "Authorised Category" (authorised_capital band, as text)
+  itExpenses         String? // CASPA "IT Expenses"
+  skillingPrograms   Json? // CASPA skilling_programs: [{program, fy, locations, budget, beneficiaries, …}]
+  placementPrograms  Json? // CASPA placement_execution, same shape
   updatedById       String?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt

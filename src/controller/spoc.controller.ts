@@ -304,6 +304,20 @@ const chipWhere = (q: ListSpocsQuery): Prisma.ClientSpocWhereInput[] => {
   };
   if (q.wa === "sent") out.push(sent);
   if (q.wa === "not") out.push({ NOT: sent });
+  if (q.reached?.includes("mailed")) out.push({ campaignRecipients: { some: { campaign: { channel: "EMAIL" } } } });
+  if (q.reached?.includes("whatsapp"))
+    out.push({ campaignRecipients: { some: { sentAt: { not: null }, campaign: { channel: "WHATSAPP" } } } });
+  if (q.csrCategory?.length) {
+    const named = q.csrCategory.filter((v) => v !== "N/A");
+    out.push({
+      OR: [
+        ...(named.length ? [{ client: { csr: { caspaCsrCategory: { in: named } } } }] : []),
+        ...(q.csrCategory.includes("N/A")
+          ? [{ client: { OR: [{ csr: { is: null } }, { csr: { caspaCsrCategory: null } }] } }]
+          : []),
+      ],
+    });
+  }
 
   // programmes live on the CLIENT, so these ask about the SPOC's client.
   // Skilling is name-matched: the Schedule VII sector links did not survive the migration
@@ -547,7 +561,11 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
     UNION ALL
     (SELECT 'csrFy', btrim(f."latestFy"), COUNT(*)::int
       FROM scoped sc JOIN "ClientCsr" f ON f."clientId" = sc."clientId"
-      WHERE btrim(COALESCE(f."latestFy", '')) <> '' GROUP BY 2 ORDER BY 3 DESC LIMIT 30)`;
+      WHERE btrim(COALESCE(f."latestFy", '')) <> '' GROUP BY 2 ORDER BY 3 DESC LIMIT 30)
+    UNION ALL
+    (SELECT 'csrCategory', btrim(f."caspaCsrCategory"), COUNT(*)::int
+      FROM scoped sc JOIN "ClientCsr" f ON f."clientId" = sc."clientId"
+      WHERE btrim(COALESCE(f."caspaCsrCategory", '')) <> '' GROUP BY 2 ORDER BY 3 DESC LIMIT 60)`;
 
   const take = (dim: string) =>
     rows.filter((r) => r.dim === dim).map(({ value, n }) => ({ value, label: value, count: n }));
@@ -571,6 +589,7 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
       city: take("city"),
       seniority: take("seniority"),
       csrFy: take("csrFy"),
+      csrCategory: take("csrCategory"),
       total,
       segments: { all: total, it, nonit: Math.max(0, total - it), impl, donor },
     },

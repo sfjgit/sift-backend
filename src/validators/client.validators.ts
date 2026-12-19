@@ -465,6 +465,10 @@ export const listSpocsQuery = z.object({
   // "worked" = somebody has touched this SPOC: a task, a note, a logged call or any activity.
   worked: z.enum(["yes", "no"]).optional(),
   wa: z.enum(["sent", "not"]).optional(),
+  // CASPA breakdown drills: Camp S = put in an email campaign, WA = a WhatsApp went out
+  reached: csv(z.enum(["mailed", "whatsapp"])),
+  // CASPA tbl_csr.csr_category band ("N/A" = none)
+  csrCategory: csv(z.string().trim().min(1)),
   programme: z.enum(["any", "none", "skilling", "noskilling"]).optional(),
   // people sharing an address with somebody else — CASPA's "Duplicate email" chip
   duplicateEmail: z
