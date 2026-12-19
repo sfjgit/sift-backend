@@ -8,6 +8,7 @@ import { validate, idParams } from "@/validators/validator";
 import { leadBody, leadBulkBody, setLead, setLeadBulk, spocMessages } from "@/controller/lead.controller";
 import { raiseRelease, releaseRequestBody } from "@/controller/spocRelease.controller";
 import { listCalls, logCall, logCallBody } from "@/controller/callPriority.controller";
+import { spocJourney } from "@/controller/journey.controller";
 import {
   breakdownQuery,
   clientSummary,
@@ -100,6 +101,8 @@ router.patch(
 );
 
 // out of scope = 404, never 403
+// CASPA lead journey: reply → meeting → proposal → deal, and everything around it
+router.get("/:id/journey", read, validate.params(idParams), spocJourney);
 router.get("/:id", read, validate.params(idParams), getSpocById);
 router.get("/:id/contacts", read, validate.params(idParams), listSpocContacts);
 router.post(

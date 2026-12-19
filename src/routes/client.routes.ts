@@ -1,6 +1,7 @@
 // File: client.routes.ts
 // Path: src/routes/client.routes.ts
 
+import { clientHistory, journeyQuery } from "@/controller/journey.controller";
 import { Router } from "express";
 import { authenticateUser } from "@/middleware/auth";
 import { authorize, requireSuperAdmin } from "@/middleware/authorize";
@@ -147,6 +148,8 @@ router.post("/:id/key-account", read, validate.params(idParams), toggleClientKey
 router.get("/:id/assignments", read, validate.params(idParams), listClientAssignments);
 // CASPA client_campaigns / client_wa: every email + WhatsApp campaign that reached this client's SPOCs
 router.get("/:id/campaigns", authorize("spocs.read"), validate.params(idParams), clientCampaigns);
+// CASPA "Client & SPOC history": one timeline of everything, every SPOC of the client
+router.get("/:id/history", authorize("spocs.read"), validate.params(idParams), validate.query(journeyQuery), clientHistory);
 router.put(
   "/:id/assignments",
   authorize("clients.assign"),

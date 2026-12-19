@@ -17,8 +17,8 @@ import { spocScopeWhere } from "@/services/scope.service";
 
 const USER = { select: { id: true, firstName: true, lastName: true } } as const;
 const who = (u: { id: string; firstName: string; lastName: string } | null) => (u ? { id: u.id, name: `${u.firstName} ${u.lastName}`.trim() } : null);
-const CLOSED = /(deal\s*(completed|closed)|closed\s*won|won)/i;
-const LOST = /lost/i;
+export const CLOSED = /(deal\s*(completed|closed)|closed\s*won|won)/i;
+export const LOST = /lost/i;
 
 export const leadsQuery = z.object({
   /** last-contact date range (YYYY-MM-DD) — CASPA filters on the lead's latest reply */
