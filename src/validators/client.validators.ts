@@ -519,6 +519,9 @@ export const listSpocsQuery = z.object({
   waM: z.string().trim().regex(/^(c:)?[0-9a-f-]{36}$/i).optional(),
   waDf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   waDt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  // CASPA Mail Status (E2): fresh = never in an email campaign; s0…s5 = RECEIVED First Contact /
+  // Follow-up 1–5 or later (CASPA ?reach=1). Only SPOCs with a usable email take part.
+  mailStage: z.enum(["fresh", "s0", "s1", "s2", "s3", "s4", "s5"]).optional(),
   // CASPA's "Programs (clients)" chips: ?prog=skilling:has&prog=placement:no — one state per programme,
   // read off the client's Skilling Programs / Placement Execution lists
   prog: csv(z.enum(["skilling:has", "skilling:no", "placement:has", "placement:no"])),

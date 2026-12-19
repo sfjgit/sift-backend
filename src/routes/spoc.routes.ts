@@ -6,6 +6,7 @@ import { spocActivity } from "@/controller/spocActivity.controller";
 import { facetQuery, spocFacet } from "@/controller/spocFacet.controller";
 import { createIdList, idListBody, idListInfo } from "@/controller/spocIdList.controller";
 import { waMessages, waSummary, waSummaryQuery } from "@/controller/spocWhatsApp.controller";
+import { mailStatus, mailStatusClients, mailStatusClientsQuery, mailStatusQuery } from "@/controller/mailStatus.controller";
 import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
@@ -86,6 +87,9 @@ router.post("/id-lists", read, validate.body(idListBody), createIdList);
 // CASPA's WhatsApp filter choices and the summary bar above the table (read only)
 router.get("/wa-messages", read, waMessages);
 router.get("/wa-summary", read, validate.query(waSummaryQuery), waSummary);
+// CASPA campaign screen: Mail Status (contact stages) + Coverage (done / not done clients)
+router.get("/mail-status", read, validate.query(mailStatusQuery), mailStatus);
+router.get("/mail-status/clients", read, validate.query(mailStatusClientsQuery), mailStatusClients);
 router.get("/id-lists/:id", read, validate.params(idParams), idListInfo);
 router.post("/", authorize("spocs.create"), validate.body(createSpocBody), createSpoc);
 

@@ -156,6 +156,25 @@ export const waSendWhere = (q: Pick<ListSpocsQuery, "waSt" | "waM" | "waDf" | "w
   };
 };
 
+/**
+ * CASPA's contact stages (b2ispoc_campaignStageCond with ?reach=1): a SPOC's highest email stage,
+ * FRESH = First Contact (0) … FU5 (5). "Received stage k" = got k or later; "fresh" = never put in
+ * an email campaign. Campaign screens only count SPOCs with a usable email (CASPA L2472).
+ */
+const STAGES = ["FRESH", "FU1", "FU2", "FU3", "FU4", "FU5"] as const;
+export const mailableSpoc: Prisma.ClientSpocWhereInput = { email: { contains: "@" } };
+export const neverMailed: Prisma.ClientSpocWhereInput = { NOT: { campaignRecipients: { some: { campaign: { channel: "EMAIL" } } } } };
+export const mailStageWhere = (stage: string): Prisma.ClientSpocWhereInput => {
+  if (stage === "fresh") return { AND: [mailableSpoc, neverMailed] };
+  const k = Number(stage.slice(1));
+  return {
+    AND: [
+      mailableSpoc,
+      { campaignRecipients: { some: { campaign: { channel: "EMAIL" }, sentAt: { not: null }, stage: { in: [...STAGES.slice(k)] } } } },
+    ],
+  };
+};
+
 export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput[]> => {
   const out: Prisma.ClientSpocWhereInput[] = [];
 
@@ -181,6 +200,8 @@ export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.Clien
 
   if (q.distance?.length) out.push(distanceWhere(q.distance));
   if (q.desig?.length) out.push(await designationWhere(q.desig));
+
+  if (q.mailStage) out.push(mailStageWhere(q.mailStage));
 
   if (q.waSt || q.waM || q.waDf || q.waDt) {
     const some = { campaignRecipients: { some: waSendWhere(q) } };
