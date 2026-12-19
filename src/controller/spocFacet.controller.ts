@@ -11,7 +11,7 @@ import { Request, Response } from "express";
 import { z } from "zod";
 import prisma from "@/utils/prisma/client";
 import { spocListWhere } from "@/controller/spoc.controller";
-import { TOKEN_COLS, tokens } from "@/controller/spocClientFilters";
+import { DES_PRIORITY_TOKEN, TOKEN_COLS, priorityDesignationWhere, tokens } from "@/controller/spocClientFilters";
 import { DISTANCE_BUCKETS, listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 
 /** fields on the SPOC row itself: one GROUP BY */
@@ -47,7 +47,7 @@ export const facetQuery = listSpocsQuery.extend({
   key: z
     .string()
     .trim()
-    .refine((k) => isSpocField(k) || isClientField(k) || k === "distance" || /^tech:[A-Z_]+$/.test(k), "Unknown filter"),
+    .refine((k) => isSpocField(k) || isClientField(k) || k === "distance" || k === "desig" || /^tech:[A-Z_]+$/.test(k), "Unknown filter"),
 });
 
 const LIMIT = 300;
@@ -56,10 +56,10 @@ const pick = (t: Record<string, unknown>[], col: string) => t.map((r) => ({ clie
 const CHUNK = 5000;
 
 /** [value, spocCount] sorted commonest first */
-const ranked = (m: Map<string, number>) =>
+const ranked = (m: Map<string, number>, limit = LIMIT) =>
   [...m.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, LIMIT)
+    .slice(0, limit)
     .map(([value, count]) => ({ value, label: value, count }));
 
 export const spocFacet = async (req: Request, res: Response) => {
@@ -75,7 +75,7 @@ export const spocFacet = async (req: Request, res: Response) => {
   const counts = new Map<string, number>();
   // csv parts and technographics match case-insensitively, so "CSR-New" and "CSR-NEW" are one
   // choice (the first spelling seen names it); exact-match fields keep their spellings apart
-  const fold = techCode !== null || key in TOKEN_COLS;
+  const fold = techCode !== null || key in TOKEN_COLS || key === "desig";
   const named = new Map<string, string>();
   const add = (v: unknown, n: number) => {
     if (v === null || v === undefined) return;
@@ -89,7 +89,20 @@ export const spocFacet = async (req: Request, res: Response) => {
     counts.set(s, (counts.get(s) ?? 0) + n);
   };
 
-  if (isSpocField(key)) {
+  if (key === "desig") {
+    // every designation in use (people search this list, so it is long), the ★ priority
+    // choice on top with the SPOCs it covers — CASPA's desPrioDecorate
+    const [rows, prio] = await Promise.all([
+      prisma.clientSpoc.groupBy({ by: ["designation"], where, _count: { _all: true } }),
+      priorityDesignationWhere().then((p) => prisma.clientSpoc.count({ where: { AND: [where, p] } })),
+    ]);
+    for (const r of rows) add(r.designation, r._count._all);
+    const data = [
+      { value: DES_PRIORITY_TOKEN, label: "★ Priority designations (P1–P4)", count: prio },
+      ...ranked(counts, 3000),
+    ];
+    return res.json({ success: true, data });
+  } else if (isSpocField(key)) {
     const rows = await prisma.clientSpoc.groupBy({ by: [key], where, _count: { _all: true } });
     for (const r of rows) add((r as Record<string, unknown>)[key], r._count._all);
   } else if (key === "distance") {

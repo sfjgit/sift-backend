@@ -502,6 +502,14 @@ export const listSpocsQuery = z.object({
   distance: csv(z.enum(DISTANCE_KEYS)),
   // technographics: "ERP:SAP" = the client's ERP entry mentions SAP. Same code ORs, codes AND.
   tech: csv(z.string().trim().regex(/^[A-Z_]+:.+$/)),
+  // CASPA f_spoc_designation: exact designations (any case) and/or "__priority__", the P1–P4
+  // pattern. A designation can hold commas, so the browser sends its commas as %2C.
+  desig: z
+    .preprocess(
+      (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(",").filter(Boolean) : v),
+      z.array(z.string().trim().min(1).max(300).transform((d) => d.replace(/%2C/gi, ","))).max(200),
+    )
+    .optional(),
   programme: z.enum(["any", "none", "skilling", "noskilling"]).optional(),
   // people sharing an address with somebody else — CASPA's "Duplicate email" chip
   duplicateEmail: z

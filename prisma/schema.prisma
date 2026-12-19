@@ -510,6 +510,7 @@ model User {
   isActive        Boolean @default(true)
 
   legacyCaspaId Int? // tbl_userdetails.id
+  caspaUserType Int? // tbl_userdetails.user_type (35 = developer). Drives CASPA's per-type page defaults only, never access.
 
   roleId String
   role   Role   @relation(fields: [roleId], references: [id])

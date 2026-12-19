@@ -63,6 +63,38 @@ export const techPairs = (tech: string[] | undefined): Record<string, string[]> 
   return out;
 };
 
+/**
+ * CASPA's "Priority designations (P1–P4)" (view_spoc_csr_dashboard.php L441–487): a title counts
+ * when it has a TOPIC word AND a LEVEL word ("Manager CSR" or "CSR Executive" alone do not).
+ *   P1 Head / Director / General Manager - CSR, Sustainability, ESG, EHS
+ *   P2 Lead / Senior or Chief Manager / DGM / AGM / Deputy Head / Programme Manager
+ *   P3 Chief … Officer / Executive or Whole-time Director / CSR Committee
+ *   P4 Vice President (Senior / Associate / Assistant / Deputy)
+ * The patterns are CASPA's own, lower-case POSIX: Postgres `~` reads them as MySQL REGEXP did.
+ * The page (FilterPanel.tsx) holds the same two patterns for its ★ marks.
+ */
+export const DES_PRIORITY_TOKEN = "__priority__";
+const DES_PRIORITY_TOPIC_RE = "(^|[^a-z])(csr|esg|ehs)([^a-z]|$)|sustainab|social responsib";
+const DES_PRIORITY_LEVEL_RE =
+  "(^|[^a-z])(head|director|general manager|gm|dgm|agm|lead|senior manager|sr[.]? ?manager|chief|cso|program manager|programme manager|vice[ -]?president|vp|svp|avp|dvp|committee|chairman|chairperson)([^a-z]|$)";
+
+/** the designations in use that are priority ones — the pattern is re-read each time, so a
+ *  title added tomorrow is covered without a code change */
+export const priorityDesignationWhere = async (): Promise<Prisma.ClientSpocWhereInput> => {
+  const rows = await prisma.$queryRaw<{ d: string }[]>`
+    SELECT DISTINCT designation AS d FROM "ClientSpoc"
+    WHERE lower(designation) ~ ${DES_PRIORITY_TOPIC_RE} AND lower(designation) ~ ${DES_PRIORITY_LEVEL_RE}`;
+  return { designation: { in: rows.map((r) => r.d) } };
+};
+
+export const designationWhere = async (picked: string[]): Promise<Prisma.ClientSpocWhereInput> => {
+  const others = picked.filter((v) => v !== DES_PRIORITY_TOKEN);
+  const or: Prisma.ClientSpocWhereInput[] = [];
+  if (picked.includes(DES_PRIORITY_TOKEN)) or.push(await priorityDesignationWhere());
+  if (others.length) or.push({ designation: { in: others, mode: "insensitive" } });
+  return { OR: or };
+};
+
 export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput[]> => {
   const out: Prisma.ClientSpocWhereInput[] = [];
 
@@ -87,6 +119,7 @@ export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.Clien
   }
 
   if (q.distance?.length) out.push(distanceWhere(q.distance));
+  if (q.desig?.length) out.push(await designationWhere(q.desig));
 
   for (const [code, vals] of Object.entries(techPairs(q.tech))) {
     out.push({

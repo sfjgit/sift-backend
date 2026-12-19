@@ -29,6 +29,8 @@ const SESSION_USER_SELECT = {
   displayName: true,
   employeeId: true,
   isSuperAdmin: true,
+  // CASPA user type: per-type page defaults (35 = developer → priority designations)
+  caspaUserType: true,
   roleId: true,
   role: { select: { id: true, name: true } },
   tenant: { select: { id: true, slug: true, name: true, status: true, plan: true } },
