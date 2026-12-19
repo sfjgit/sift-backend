@@ -1,0 +1,159 @@
+import type { Request, Response } from "express";
+import prisma from "@/utils/prisma/client";
+import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
+import { ApiError, notFound } from "@/utils/httpError";
+
+/**
+ * CASPA 📣 Campaign detail (view_spoc_csr_dashboard.php b2ispoc_handleCampaignDetail, cpdOverlay):
+ * the campaign's facts, the message of every stage (template, else a mail as sent), every link
+ * in it (web / meeting / email / phone / unsubscribe, which stages), the results, and the SPOCs
+ * it went to. Open to admins / outreach readers, its creator, and anyone whose SPOCs it reached
+ * (CASPA b2ispoc_cpdAllowed) — they see only their own SPOCs in the list.
+ * Per-link clicks: CASPA has no click URLs (its click tables don't exist and the status column is
+ * empty), so clicks are the campaign's total only.
+ */
+const LABEL: Record<string, string> = { FRESH: "First Contact", FU1: "Follow-up 1", FU2: "Follow-up 2", FU3: "Follow-up 3", FU4: "Follow-up 4", FU5: "Follow-up 5" };
+const ORDER = ["FRESH", "FU1", "FU2", "FU3", "FU4", "FU5"];
+const person = (u: { firstName: string; lastName: string | null } | null) => (u ? `${u.firstName} ${u.lastName ?? ""}`.trim() : null);
+
+/** CASPA b2ispoc_cpdLinks: <a href> first, then bare URLs */
+const linksOf = (body: string) => {
+  const out: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const m of body.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const url = m[1]!.trim();
+    if (!seen.has(url)) { seen.add(url); out.push([url, m[2]!.replace(/<[^>]+>/g, "").trim()]); }
+  }
+  // CASPA's mail text keeps buttons as "[Button: Know More | https://…]"
+  for (const m of body.matchAll(/\[Button:\s*([^|\]]*?)\s*\|\s*([^\]\s]+)\s*\]/gi)) {
+    const url = m[2]!.trim();
+    if (!seen.has(url)) { seen.add(url); out.push([url, m[1]!.trim()]); }
+  }
+  const text = body.replace(/<a\b[\s\S]*?<\/a>/gi, " ").replace(/\[Button:[^\]]*\]/gi, " ");
+  for (const m of text.matchAll(/(?:https?:\/\/|www\.)[^\s"'<>)\]]+/gi)) {
+    const url = m[0].replace(/[.,;:]+$/, "");
+    if (!seen.has(url)) { seen.add(url); out.push([url, ""]); }
+  }
+  return out;
+};
+const kindOf = (url: string, text: string) =>
+  /^mailto:/i.test(url) ? "email"
+  : /^tel:/i.test(url) ? "phone"
+  : /unsubscribe/i.test(url) || /unsubscribe/i.test(text) ? "unsubscribe"
+  : /calendly\.com|cal\.com|meet\.google|zoom\.us|teams\.microsoft/i.test(url) ? "meeting"
+  : "web";
+
+export const campaignDetail = async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const c = await prisma.campaign.findFirst({
+    where: { id, tenantId: req.user.tenantId },
+    select: {
+      id: true, name: true, campaignNo: true, channel: true, status: true, scheduledAt: true, dispatchedAt: true, createdAt: true, createdById: true,
+      createdBy: { select: { firstName: true, lastName: true } },
+      template: { select: { name: true } },
+      waProgramme: { select: { name: true, category: true, serviceLine: true } },
+      waTemplate: { select: { versionCode: true, audienceLabel: true, bodyText: true } },
+      messages: { select: { stage: true, subject: true, body: true } },
+    },
+  });
+  if (!c) throw notFound("Campaign");
+  const mine = await spocListWhere(req, EMPTY_LIST_QUERY);
+  const wide = req.user.isSuperAdmin || !!req.permissions?.["outreach.read"] || c.createdById === req.user.id;
+  if (!wide) {
+    const touches = await prisma.campaignRecipient.findFirst({ where: { campaignId: id, spoc: mine }, select: { id: true } });
+    if (!touches) throw ApiError(403, "This campaign is not visible to you.", "FORBIDDEN");
+  }
+  const scopeR = wide ? {} : { spoc: mine };
+
+  const [byStatus, opened, replied, spocs, senders, range, clicks, recips] = await Promise.all([
+    prisma.campaignRecipient.groupBy({ by: ["stage", "status"], where: { campaignId: id }, _count: { _all: true } }),
+    prisma.campaignRecipient.groupBy({ by: ["stage"], where: { campaignId: id, openedAt: { not: null } }, _count: { _all: true } }),
+    prisma.campaignRecipient.groupBy({ by: ["stage"], where: { campaignId: id, repliedAt: { not: null } }, _count: { _all: true } }),
+    prisma.campaignRecipient.groupBy({ by: ["spocId"], where: { campaignId: id } }),
+    prisma.campaignRecipient.groupBy({ by: ["senderEmail"], where: { campaignId: id, senderEmail: { not: null } } }),
+    prisma.campaignRecipient.aggregate({ where: { campaignId: id, sentAt: { not: null } }, _min: { sentAt: true }, _max: { sentAt: true } }),
+    prisma.messageEvent.count({ where: { type: "CLICKED", recipient: { campaignId: id } } }),
+    prisma.campaignRecipient.findMany({
+      where: { campaignId: id, ...scopeR },
+      select: {
+        id: true, stage: true, status: true, email: true, phone: true, subject: true, body: true, sentAt: true, openedAt: true, repliedAt: true,
+        spoc: { select: { id: true, firstName: true, lastName: true, designation: true, client: { select: { id: true, name: true } } } },
+      },
+      orderBy: [{ spoc: { client: { name: "asc" } } }, { spoc: { firstName: "asc" } }, { stage: "asc" }],
+      take: 3001,
+    }),
+  ]);
+
+  // results per stage + all stages (CASPA whole-campaign results)
+  const blank = () => ({ rows: 0, pending: 0, sent: 0, delivered: 0, opened: 0, clicked: 0, replied: 0, bounced: 0, failed: 0, unsub: 0 });
+  const per = new Map<string, ReturnType<typeof blank>>();
+  const get = (s: string) => per.get(s) ?? (per.set(s, blank()), per.get(s)!);
+  for (const g of byStatus) {
+    const t = get(g.stage);
+    const n = g._count._all;
+    t.rows += n;
+    if (g.status === "PENDING" || g.status === "QUEUED") t.pending += n;
+    else t.sent += n;
+    if (["DELIVERED", "OPENED", "CLICKED", "REPLIED"].includes(g.status)) t.delivered += n;
+    if (g.status === "CLICKED") t.clicked += n;
+    if (g.status === "BOUNCED") t.bounced += n;
+    if (g.status === "FAILED") t.failed += n;
+    if (g.status === "UNSUBSCRIBED") t.unsub += n;
+  }
+  for (const g of opened) get(g.stage).opened = g._count._all;
+  for (const g of replied) get(g.stage).replied = g._count._all;
+  const all = blank();
+  for (const t of per.values()) for (const k of Object.keys(all) as (keyof typeof all)[]) all[k] += t[k];
+
+  // the message of every stage: the template the campaign holds, else a mail as it went out
+  let source: "template" | "sent_mail" | "" = "";
+  let stages: { stage: string; label: string; subject: string; body: string }[] = [];
+  if (c.channel === "WHATSAPP" && c.waTemplate?.bodyText) {
+    stages = [{ stage: "FRESH", label: "WhatsApp message", subject: "", body: c.waTemplate.bodyText }];
+    source = "template";
+  } else if (c.messages.length) {
+    stages = [...c.messages].sort((a, b) => ORDER.indexOf(a.stage) - ORDER.indexOf(b.stage)).map((m) => ({ stage: m.stage, label: LABEL[m.stage]!, subject: m.subject ?? "", body: m.body }));
+    source = "template";
+  } else {
+    for (const st of ORDER) {
+      const r = recips.find((x) => x.stage === st && (x.body || x.subject));
+      if (r) stages.push({ stage: st, label: c.channel === "WHATSAPP" ? "WhatsApp message" : LABEL[st]!, subject: r.subject ?? "", body: r.body ?? "" });
+    }
+    if (stages.length) source = "sent_mail";
+  }
+  const links = new Map<string, { url: string; text: string; kind: string; stages: string[] }>();
+  for (const s of stages)
+    for (const [url, text] of linksOf(s.body)) {
+      const l = links.get(url) ?? (links.set(url, { url, text, kind: kindOf(url, text), stages: [] }), links.get(url)!);
+      if (!l.text && text) l.text = text;
+      if (!l.stages.includes(s.label)) l.stages.push(s.label);
+    }
+
+  res.json({
+    success: true,
+    data: {
+      id: c.id,
+      name: c.name,
+      meta: {
+        no: c.campaignNo, channel: c.channel, status: c.status, scheduledAt: c.scheduledAt, dispatchedAt: c.dispatchedAt,
+        firstSent: range._min.sentAt, lastSent: range._max.sentAt, createdBy: person(c.createdBy), createdAt: c.createdAt,
+        template: c.template?.name ?? (c.waTemplate ? `${c.waTemplate.versionCode ?? ""} ${c.waTemplate.audienceLabel ?? ""}`.trim() || null : null),
+        programme: c.waProgramme?.name ?? null, category: c.waProgramme?.category ?? null, serviceLine: c.waProgramme?.serviceLine ?? null,
+        senders: senders.map((s) => s.senderEmail).filter(Boolean),
+        spocs: spocs.length,
+      },
+      totals: { ...all, clickEvents: clicks },
+      byStage: ORDER.filter((s) => per.has(s)).map((s) => ({ stage: s, label: LABEL[s], ...per.get(s)! })),
+      stages,
+      source,
+      links: [...links.values()],
+      scope: wide ? "all" : "mine",
+      truncated: recips.length > 3000,
+      recipients: recips.slice(0, 3000).map((r) => ({
+        id: r.id, stage: r.stage, status: r.status, email: r.email, phone: r.phone, sentAt: r.sentAt, openedAt: r.openedAt, repliedAt: r.repliedAt,
+        spoc: { id: r.spoc.id, name: `${r.spoc.firstName} ${r.spoc.lastName ?? ""}`.trim(), designation: r.spoc.designation },
+        client: r.spoc.client,
+      })),
+    },
+  });
+};

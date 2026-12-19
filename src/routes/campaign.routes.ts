@@ -4,6 +4,7 @@
 // Campaigns, people-facing (JWT). n8n and the provider use /svc/campaigns/* instead.
 
 import { Router } from "express";
+import { campaignDetail } from "@/controller/campaignDetail.controller";
 import { z } from "zod";
 import { authenticateUser } from "@/middleware/auth";
 import { authorize } from "@/middleware/authorize";
@@ -34,6 +35,8 @@ router.patch("/templates/:id", authorize("outreach.manage"), validate.request({ 
 
 router.get("/", authorize("outreach.read"), validate.query(campaignListQuery), listCampaigns);
 router.post("/", authorize("outreach.manage"), validate.body(campaignBody), createCampaign);
+// CASPA 📣 Campaign detail — salespeople too, for campaigns that reached their SPOCs
+router.get("/:id/detail", authorize("spocs.read"), validate.params(idParams), campaignDetail);
 router.get("/:id", authorize("outreach.read"), validate.params(idParams), getCampaign);
 router.patch("/:id", authorize("outreach.manage"), validate.request({ params: idParams, body: campaignPatchBody }), updateCampaign);
 router.get("/:id/audience-count", authorize("outreach.read"), validate.params(idParams), audienceCount);
