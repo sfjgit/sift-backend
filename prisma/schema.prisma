@@ -2344,6 +2344,13 @@ model ClientCsr {
   caspaCsrCategory   String? // CASPA tbl_csr.csr_category band (">20 Lac <50 Lac"), its third breakdown card
   authorisedCategory String? // CASPA "Authorised Category" (authorised_capital band, as text)
   itExpenses         String? // CASPA "IT Expenses"
+  // CASPA tbl_csr client attributes behind the workspace filter pop-up (f_region … f_d_sub_sector)
+  region            String? // South / West / North / East / Central / Northeast
+  technologyType    String? // csv: "Cloud", "AI", "Cloud,AI"
+  internshipType    String? // "Apprenticeship"
+  implementingState String? // csv of states, or "PAN India"
+  sector            String? // csv: "Education, Differently Abled, Livelihood"
+  subSector         String?
   skillingPrograms   Json? // CASPA skilling_programs: [{program, fy, locations, budget, beneficiaries, …}]
   placementPrograms  Json? // CASPA placement_execution, same shape
   updatedById       String?

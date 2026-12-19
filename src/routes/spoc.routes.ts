@@ -3,6 +3,7 @@
 
 import { Router } from "express";
 import { spocActivity } from "@/controller/spocActivity.controller";
+import { facetQuery, spocFacet } from "@/controller/spocFacet.controller";
 import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
@@ -76,6 +77,8 @@ router.get("/export", authorize("spocs.export"), validate.query(listSpocsQuery.o
 router.post("/export", authorize("spocs.export"), validate.body(exportSelectedBody), exportSelectedSpocs);
 // what goes IN the filter dropdowns — CASPA's filter_options
 router.get("/filter-options", read, spocFilterOptions);
+// one dropdown's values under the other filters — CASPA's faceted filter_options
+router.get("/facet", read, validate.query(facetQuery), spocFacet);
 router.post("/", authorize("spocs.create"), validate.body(createSpocBody), createSpoc);
 
 // bulk — before /:id so "bulk-assign" isn't read as an id

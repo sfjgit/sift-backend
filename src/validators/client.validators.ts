@@ -398,6 +398,20 @@ export const assignSpocBody = z.object({
   reason: optionalText(500),
 });
 
+/** CASPA's SPOC distance buckets (B2I_RANGE_SETS.spoc_distance), km, lo inclusive */
+export const DISTANCE_BUCKETS = [
+  { key: "0-10", label: "0-10 km", lo: 0, hi: 10 },
+  { key: "10-20", label: "10-20 km", lo: 10, hi: 20 },
+  { key: "20-30", label: "20-30 km", lo: 20, hi: 30 },
+  { key: "30-40", label: "30-40 km", lo: 30, hi: 40 },
+  { key: "40-50", label: "40-50 km", lo: 40, hi: 50 },
+  { key: "50-100", label: "50-100 km", lo: 50, hi: 100 },
+  { key: "100-200", label: "100-200 km", lo: 100, hi: 200 },
+  { key: "200-300", label: "200-300 km", lo: 200, hi: 300 },
+  { key: "300+", label: "300+ km", lo: 300, hi: null },
+] as const;
+const DISTANCE_KEYS = DISTANCE_BUCKETS.map((b) => b.key) as unknown as ["0-10", ...string[]];
+
 export const listSpocsQuery = z.object({
   search: z.string().trim().optional(),
   clientId: z.string().uuid().optional(),
@@ -469,6 +483,25 @@ export const listSpocsQuery = z.object({
   reached: csv(z.enum(["mailed", "whatsapp"])),
   // CASPA tbl_csr.csr_category band ("N/A" = none)
   csrCategory: csv(z.string().trim().min(1)),
+  // ── CASPA's client-side filters (f_state … f_tg_*), see controller/spocClientFilters.ts ──
+  // the client's primary address (CASPA keeps one address per client)
+  cState: csv(z.string().trim().min(1)),
+  cDistrict: csv(z.string().trim().min(1)),
+  cPincode: csv(z.string().trim().min(1)),
+  cCountry: csv(z.string().trim().min(1)),
+  // tbl_csr attributes; the csv-valued ones match any one of their parts
+  region: csv(z.string().trim().min(1)),
+  internshipType: csv(z.string().trim().min(1)),
+  technologyType: csv(z.string().trim().min(1)),
+  subCategory: csv(z.string().trim().min(1)),
+  sector: csv(z.string().trim().min(1)),
+  subSector: csv(z.string().trim().min(1)),
+  implementingState: csv(z.string().trim().min(1)),
+  yrIn: csv(z.string().trim().regex(/^\d{4}$/)),
+  // the SPOC's distance from our nearest office, CASPA's km buckets
+  distance: csv(z.enum(DISTANCE_KEYS)),
+  // technographics: "ERP:SAP" = the client's ERP entry mentions SAP. Same code ORs, codes AND.
+  tech: csv(z.string().trim().regex(/^[A-Z_]+:.+$/)),
   programme: z.enum(["any", "none", "skilling", "noskilling"]).optional(),
   // people sharing an address with somebody else — CASPA's "Duplicate email" chip
   duplicateEmail: z
