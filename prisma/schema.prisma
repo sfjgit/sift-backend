@@ -350,6 +350,7 @@ model Tenant {
   campaigns           Campaign[]
   weeklyReviews       WeeklyReview[]
   deliveryTrackings   DeliveryTracking[]
+  replyAnswers        ReplyAnswer[]
   spocReleaseRequests SpocReleaseRequest[]
   campaignTemplates   CampaignTemplate[]
 
@@ -589,6 +590,7 @@ model User {
   weeklyReviews            WeeklyReview[]       @relation("WeeklyReviewUser")
   deliveryTrackings        DeliveryTracking[]   @relation("DeliveryTrackingUser")
   deliveryTrackingsCreated DeliveryTracking[]   @relation("DeliveryTrackingCreatedBy")
+  replyAnswersHandled      ReplyAnswer[]        @relation("ReplyAnswerBy")
   spocReleasesRaised       SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
   spocReleasesOwned        SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
   spocReleasesDecided      SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
@@ -2585,6 +2587,10 @@ model CampaignRecipient {
   /// the id the provider (SendGrid / WhatsApp) returns — the key its webhooks come back on
   providerMessageId String?
 
+  /// what was actually sent at this stage (CASPA tbl_campaign_log fm_/fu1_..fu5_ sub/body; WhatsApp text)
+  subject String?
+  body    String?
+
   queuedAt    DateTime?
   sentAt      DateTime?
   deliveredAt DateTime?
@@ -2592,7 +2598,8 @@ model CampaignRecipient {
   repliedAt   DateTime?
   lastEventAt DateTime?
 
-  events MessageEvent[]
+  events  MessageEvent[]
+  answers ReplyAnswer[]
 
   createdAt DateTime @default(now())
 
@@ -2612,7 +2619,57 @@ model MessageEvent {
   /// the raw provider payload, kept so nothing is lost if we add a field later
   raw  Json?
 
+  /// set on a REPLIED event once somebody drafts / answers / dismisses it
+  answer ReplyAnswer?
+
   @@index([recipientId, at])
+}
+
+/// CASPA's 💬 replies inbox (reply_draft / reply_save / reply_send, wa_reply_drafts + wa_reply_answers):
+/// what our side did about ONE incoming reply. Created the first time someone acts on the reply.
+/// "Send" only queues it — n8n picks queued answers up (/svc/replies) and reports the result.
+model ReplyAnswer {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  /// the REPLIED MessageEvent being answered
+  eventId     String            @unique
+  event       MessageEvent      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  recipientId String
+  recipient   CampaignRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  status ReplyAnswerStatus @default(OPEN)
+
+  draft     String?
+  aiDrafted Boolean   @default(false)
+  draftedAt DateTime?
+
+  /// the text that was queued / sent
+  sentText          String?
+  queuedAt          DateTime?
+  sentAt            DateTime?
+  providerMessageId String?
+  error             String?
+
+  handledById String?
+  handledBy   User?     @relation("ReplyAnswerBy", fields: [handledById], references: [id])
+  handledAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, status])
+  @@index([recipientId])
+}
+
+enum ReplyAnswerStatus {
+  OPEN // nothing sent yet (a draft may be saved)
+  QUEUED // "Send" pressed — waiting for n8n
+  SENT
+  FAILED
+  ANSWERED // answered outside the CRM (phone, mail client …)
+  NO_REPLY // nothing to answer (thanks / STOP / out of office)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -417,6 +417,7 @@ const clientFilterWhere = async (q: ListClientsQuery, me: string): Promise<Prism
   }
 
   for (const gap of q.missing ?? []) and.push(MISSING_WHERE[gap]!);
+  if (q.hasSpocs === "yes") and.push({ spocs: { some: { isActive: true } } });
   if (q.pipeline) and.push(PIPELINE_WHERE[q.pipeline]!);
   for (const key of q.stepsDone ?? []) and.push({ stepRuns: { some: { status: "DONE", step: { key } } } });
   if (any(q.stepsNotDone)) and.push({ stepRuns: { none: { status: "DONE", step: { key: { in: q.stepsNotDone! } } } } });

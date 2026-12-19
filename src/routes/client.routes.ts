@@ -99,6 +99,7 @@ import {
   saveMeeting,
   uploadMeetingFile,
 } from "@/controller/meeting.controller";
+import { clientCampaigns } from "@/controller/lead.controller";
 
 const router = Router();
 const read = authorize("clients.read");
@@ -144,6 +145,8 @@ router.get("/:id", read, validate.params(idParams), getClientById);
 // my key-account star — a personal mark, so seeing the client is enough
 router.post("/:id/key-account", read, validate.params(idParams), toggleClientKeyAccount);
 router.get("/:id/assignments", read, validate.params(idParams), listClientAssignments);
+// CASPA client_campaigns / client_wa: every email + WhatsApp campaign that reached this client's SPOCs
+router.get("/:id/campaigns", authorize("spocs.read"), validate.params(idParams), clientCampaigns);
 router.put(
   "/:id/assignments",
   authorize("clients.assign"),

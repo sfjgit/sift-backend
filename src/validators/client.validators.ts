@@ -179,6 +179,8 @@ export const listClientsQuery = z.object({
   assignedById: ids,
   // data gaps (all picked must be missing) / pipeline coverage
   missing: csv(z.enum(CLIENT_GAPS)),
+  // CASPA Category Report "Clients (with SPOC)": at least one active SPOC
+  hasSpocs: z.enum(["yes"]).optional(),
   pipeline: z.enum(["never", "run", "failed"]).optional(),
   // a DONE run of every picked step / no DONE run of any picked step
   stepsDone: csv(z.enum(STEP_KEYS)),
@@ -400,6 +402,13 @@ export const listSpocsQuery = z.object({
   search: z.string().trim().optional(),
   clientId: z.string().uuid().optional(),
   handlerId: csvIds,
+  // CASPA f_assigned_sales: the SPOC's client is assigned (now) to one of these people
+  assignedTo: csvIds,
+  // CASPA "Modified" quick filter (mod_from / mod_to) on the SPOC's last update, IST days
+  modFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  modTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  // CASPA call_status filter (Call Priority outcome); NONE = never called
+  callStatus: csv(z.string().trim().min(1)),
   // "me" = I handle them, "team" = me + everyone reporting to me (phone app)
   handledBy: z.enum(["me", "team"]).optional(),
   businessUnitId: csvIds,

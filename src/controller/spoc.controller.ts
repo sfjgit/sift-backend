@@ -2,7 +2,7 @@
 // Path: src/controller/spoc.controller.ts
 
 import { Request, Response } from "express";
-import { Prisma } from "@prisma/client";
+import { CallStatus, Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { assertFillOnly, assertSuperAdmin } from "@/services/editLock.service";
 import { getReportingLineIds, isUserInScope, spocScopeWhere } from "@/services/scope.service";
@@ -24,6 +24,10 @@ import type {
   SpocApprovalInput,
   UpdateSpocInput,
 } from "@/validators/client.validators";
+import { listSpocsQuery } from "@/validators/client.validators";
+import { z } from "zod";
+
+const listSpocsQueryForExport = listSpocsQuery.omit({ page: true, limit: true });
 
 const PERSON = { id: true, firstName: true, lastName: true } as const;
 const LOOKUP = { id: true, code: true, label: true } as const;
@@ -412,7 +416,7 @@ export const segmentWhere = (seg: Segment | undefined): Prisma.ClientSpocWhereIn
   }
 };
 
-const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput> => ({
+export const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput> => ({
     AND: [
       await scopeOf(req),
       ...(await contactChips(q)),
@@ -424,6 +428,19 @@ const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Prisma.Clie
         ...(q.ids?.length && { id: { in: q.ids } }),
         ...(q.clientId && { clientId: q.clientId }),
         ...(q.handlerId?.length && { handlerId: { in: q.handlerId } }),
+        ...(q.assignedTo?.length && { client: { deletedAt: null, assignments: { some: { endedAt: null, userId: { in: q.assignedTo } } } } }),
+        ...((q.modFrom || q.modTo) && {
+          updatedAt: {
+            ...(q.modFrom && { gte: new Date(`${q.modFrom}T00:00:00+05:30`) }),
+            ...(q.modTo && { lt: new Date(new Date(`${q.modTo}T00:00:00+05:30`).getTime() + 86_400_000) }),
+          },
+        }),
+        ...(q.callStatus?.length && {
+          OR: [
+            ...(q.callStatus.includes("NONE") ? [{ callStatus: null }] : []),
+            { callStatus: { in: q.callStatus.filter((c) => c !== "NONE") as CallStatus[] } },
+          ],
+        }),
         // phone app's Mine / My team
         ...(q.handledBy === "me" && { handlerId: req.user.id }),
         ...(q.handledBy === "team" && { handlerId: { in: [req.user.id, ...(await getReportingLineIds(req.user.id))] } }),
@@ -498,7 +515,7 @@ const spocOrderBy = (q: ListSpocsQuery): Prisma.ClientSpocOrderByWithRelationInp
  * Deliberately NOT narrowed by the filters already applied: you pick from everything available
  * in your scope, otherwise choosing one filter silently empties the next dropdown.
  */
-const EMPTY_LIST_QUERY = {
+export const EMPTY_LIST_QUERY = {
   page: 1,
   limit: 1,
   sortBy: "createdAt",
@@ -575,11 +592,139 @@ export const listSpocs = async (req: Request, res: Response) => {
     }),
   ]);
 
+  const [reach, extras] = await Promise.all([reachFor(spocs.map((s) => s.id)), rowExtras(spocs)]);
   res.json({
     success: true,
-    data: spocs.map((s) => toSpocResponse(s, req.permissions!)),
+    data: spocs.map((s) => ({ ...toSpocResponse(s, req.permissions!), reach: reach.get(s.id) ?? EMPTY_REACH, ...extras(s) })),
     meta: pageMeta(total, q.page, q.limit),
   });
+};
+
+// CASPA's ticks under email / mobile (L21587): "N campaign mails ›" with ✓ when one was delivered,
+// "💬 N WhatsApp msgs ›" with ✓ when one went out. One grouped query for the page.
+const EMPTY_REACH = { mails: 0, mailDelivered: false, mailReplied: false, wa: 0, waSent: false, waReplied: false };
+const DELIVERED_LIKE = new Set(["DELIVERED", "OPENED", "CLICKED", "REPLIED", "UNSUBSCRIBED"]);
+export const reachFor = async (spocIds: string[]) => {
+  const out = new Map<string, typeof EMPTY_REACH>();
+  if (!spocIds.length) return out;
+  const rows = await prisma.campaignRecipient.findMany({
+    where: { spocId: { in: spocIds }, sentAt: { not: null } },
+    select: { spocId: true, status: true, campaign: { select: { channel: true } } },
+  });
+  for (const r of rows) {
+    const o = out.get(r.spocId) ?? { ...EMPTY_REACH };
+    if (r.campaign.channel === "EMAIL") {
+      o.mails++;
+      if (DELIVERED_LIKE.has(r.status)) o.mailDelivered = true;
+      if (r.status === "REPLIED") o.mailReplied = true;
+    } else {
+      o.wa++;
+      if (r.status !== "FAILED") o.waSent = true;
+      if (r.status === "REPLIED") o.waReplied = true;
+    }
+    out.set(r.spocId, o);
+  }
+  return out;
+};
+
+// CASPA grid columns that need a look across tables, for the page only: Assigned Sales (the client's
+// current assignees), Comments (count + newest, CASPA shows the newest inline), open Tasks, and the
+// CASPA ids (Client ID / SPOC ID). Three grouped queries for the whole page.
+const rowExtras = async (spocs: { id: string; client: { id: string } }[]) => {
+  const spocIds = spocs.map((s) => s.id);
+  const clientIds = [...new Set(spocs.map((s) => s.client.id))];
+  const [assign, notes, latest, tasks, ids] = await Promise.all([
+    prisma.clientAssignment.findMany({
+      where: { clientId: { in: clientIds }, endedAt: null },
+      select: { clientId: true, user: { select: { id: true, firstName: true, lastName: true } } },
+    }),
+    prisma.clientNote.groupBy({ by: ["spocId"], where: { spocId: { in: spocIds } }, _count: true }),
+    prisma.clientNote.findMany({
+      where: { spocId: { in: spocIds } },
+      orderBy: { createdAt: "desc" },
+      distinct: ["spocId"],
+      select: { spocId: true, content: true, createdAt: true, author: { select: { firstName: true, lastName: true } } },
+    }),
+    prisma.workTask.groupBy({ by: ["spocId"], where: { spocId: { in: spocIds }, status: "OPEN" }, _count: true }),
+    prisma.clientSpoc.findMany({ where: { id: { in: spocIds } }, select: { id: true, legacyCaspaId: true, client: { select: { legacyCaspaId: true } } } }),
+  ]);
+  const sales = new Map<string, { id: string; name: string }[]>();
+  for (const a of assign) sales.set(a.clientId, [...(sales.get(a.clientId) ?? []), { id: a.user.id, name: `${a.user.firstName} ${a.user.lastName}`.trim() }]);
+  const noteN = new Map(notes.map((n) => [n.spocId, n._count]));
+  const noteLast = new Map(latest.map((n) => [n.spocId, { text: n.content.slice(0, 300), at: n.createdAt, by: `${n.author.firstName} ${n.author.lastName}`.trim() }]));
+  const taskN = new Map(tasks.map((t) => [t.spocId, t._count]));
+  const caspa = new Map(ids.map((i) => [i.id, { spoc: i.legacyCaspaId, client: i.client.legacyCaspaId }]));
+  return (s: { id: string; client: { id: string } }) => ({
+    assignedSales: sales.get(s.client.id) ?? [],
+    comments: { count: noteN.get(s.id) ?? 0, latest: noteLast.get(s.id) ?? null },
+    openTasks: taskN.get(s.id) ?? 0,
+    caspaId: caspa.get(s.id) ?? { spoc: null, client: null },
+  });
+};
+
+// ── GET /spocs/export — CASPA "📥 Export CSV": the whole filtered roster (same filters as the grid,
+// or ?ids= for "Export selected"), CASPA's column order plus ours. Contacts are masked exactly as on
+// screen (toSpocResponse + view_contact). Capped at 50,000 rows, read in pages of 2,000.
+const EXPORT_CAP = 50_000;
+export const exportSpocs = async (req: Request, res: Response) => writeSpocCsv(req, res, req.validatedQuery as ListSpocsQuery);
+
+/** POST /spocs/export { ids } — "📥 Export selected" (too many ids for a URL) */
+export const exportSelectedBody = z.object({ ids: z.array(z.string().uuid()).min(1).max(EXPORT_CAP) });
+export const exportSelectedSpocs = async (req: Request, res: Response) => {
+  const { ids } = req.validatedBody as z.infer<typeof exportSelectedBody>;
+  // the same defaults the GET gets (isActive etc.), with only the ids set
+  const q = { ...(listSpocsQueryForExport.parse({}) as ListSpocsQuery), ids };
+  return writeSpocCsv(req, res, q);
+};
+
+const writeSpocCsv = async (req: Request, res: Response, q: ListSpocsQuery) => {
+  const where = await spocListWhere(req, q);
+  const csvCell = (v: unknown) => {
+    const t = v === null || v === undefined ? "" : v instanceof Date ? v.toISOString().replace("T", " ").slice(0, 16) : String(v);
+    return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  const head = [
+    "Client ID", "Client", "Industry", "Category", "CSR Spent (Rs)", "CSR FY", "SPOC ID", "SPOC Name", "Designation",
+    "Department", "Email", "Mobile", "Mobile 2", "LinkedIn", "State", "District", "City", "Pincode", "SPOC By",
+    "Assigned Sales", "Lead stage", "Call status", "Sales status", "Business unit", "Service line",
+    "Campaign mails", "Mail delivered", "WhatsApp msgs", "WhatsApp sent", "Comments", "Latest comment", "Open tasks", "Added", "Updated",
+  ];
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="spocs-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.write("\ufeff" + head.join(",") + "\n");
+  let cursor: string | undefined;
+  let written = 0;
+  while (written < EXPORT_CAP) {
+    const page = await prisma.clientSpoc.findMany({
+      where,
+      select: { ...SPOC_SELECT, legacyCaspaId: true },
+      orderBy: { id: "asc" },
+      take: Math.min(2000, EXPORT_CAP - written),
+      ...(cursor && { skip: 1, cursor: { id: cursor } }),
+    });
+    if (!page.length) break;
+    const [reach, extras] = await Promise.all([reachFor(page.map((s) => s.id)), rowExtras(page)]);
+    const name = (u: { firstName: string; lastName: string | null } | null | undefined) => (u ? `${u.firstName} ${u.lastName ?? ""}`.trim() : "");
+    for (const raw of page) {
+      const s = toSpocResponse(raw, req.permissions!);
+      const x = extras(raw);
+      const r = reach.get(raw.id) ?? EMPTY_REACH;
+      res.write(
+        [
+          x.caspaId.client, raw.client.name, raw.client.company?.industry?.label, raw.client.company?.category?.label,
+          raw.client.csr?.latestSpentRs, raw.client.csr?.latestFy, x.caspaId.spoc, name(raw), raw.designation,
+          raw.department, s.email, s.phone, (s as { phone2?: string | null }).phone2, raw.linkedinUrl, raw.state, raw.district, raw.city, raw.pincode,
+          name(raw.handler), x.assignedSales.map((a) => a.name).join("; "), raw.leadStage, raw.callStatus, raw.salesStatus?.label,
+          raw.businessUnit?.name, raw.serviceLine?.name, r.mails, r.mails ? (r.mailDelivered ? "Yes" : "No") : "", r.wa,
+          r.wa ? (r.waSent ? "Yes" : "No") : "", x.comments.count, x.comments.latest?.text, x.openTasks, raw.createdAt, raw.updatedAt,
+        ].map(csvCell).join(",") + "\n",
+      );
+    }
+    written += page.length;
+    cursor = page[page.length - 1]!.id;
+    if (page.length < 2000) break;
+  }
+  res.end();
 };
 
 // ── GET /spocs/:id — includes handler history

@@ -259,3 +259,24 @@ export const listCalls = async (req: Request, res: Response) => {
   });
   res.json({ success: true, data: rows.map((r) => ({ ...r, calledBy: who(r.calledBy) })) });
 };
+
+/** how many of MY call-priority SPOCs (previous working day) are not called yet — for the waiting alert */
+export const callsWaitingFor = async (req: Request) => {
+  const day = prevWorkingDay();
+  const from = dayStart(day);
+  const to = new Date(from.getTime() + 86_400_000);
+  const rows = await prisma.campaignRecipient.findMany({
+    where: {
+      sentAt: { gte: from, lt: to },
+      campaign: { channel: "EMAIL" },
+      spoc: {
+        handlerId: req.user.id,
+        phone: { not: null },
+        client: { assignments: { some: { endedAt: null } } },
+        OR: [{ lastCallAt: null }, { lastCallAt: { lt: from } }],
+      },
+    },
+    select: { spocId: true, spoc: { select: { phone: true } } },
+  });
+  return new Set(rows.filter((r) => digits10(r.spoc.phone)).map((r) => r.spocId)).size;
+};

@@ -9,6 +9,12 @@ import { leadBody, leadBulkBody, setLead, setLeadBulk, spocMessages } from "@/co
 import { raiseRelease, releaseRequestBody } from "@/controller/spocRelease.controller";
 import { listCalls, logCall, logCallBody } from "@/controller/callPriority.controller";
 import {
+  clientSummary,
+  clientSummaryExportQuery,
+  clientSummaryQuery,
+  exportClientSummary,
+} from "@/controller/clientSummary.controller";
+import {
   assignSpocBody,
   bulkAssignSpocsBody,
   bulkUpdateSpocsBody,
@@ -25,6 +31,9 @@ import {
   listSpocs,
   spocFilterOptions,
   spocStats,
+  exportSpocs,
+  exportSelectedSpocs,
+  exportSelectedBody,
   getSpocById,
   createSpoc,
   updateSpoc,
@@ -47,6 +56,11 @@ router.use(authenticateUser);
 
 router.get("/", read, validate.query(listSpocsQuery), listSpocs);
 router.get("/stats", read, validate.query(listSpocsQuery), spocStats);
+// CASPA "Summary": the filtered SPOC slice grouped by client (+ its CSV export)
+router.get("/client-summary", authorize("spocs.read"), validate.query(clientSummaryQuery), clientSummary);
+router.get("/client-summary/export", authorize("spocs.export"), validate.query(clientSummaryExportQuery), exportClientSummary);
+router.get("/export", authorize("spocs.export"), validate.query(listSpocsQuery.omit({ page: true, limit: true })), exportSpocs);
+router.post("/export", authorize("spocs.export"), validate.body(exportSelectedBody), exportSelectedSpocs);
 // what goes IN the filter dropdowns — CASPA's filter_options
 router.get("/filter-options", read, spocFilterOptions);
 router.post("/", authorize("spocs.create"), validate.body(createSpocBody), createSpoc);
