@@ -5,6 +5,7 @@ import { Router } from "express";
 import { spocActivity } from "@/controller/spocActivity.controller";
 import { facetQuery, spocFacet } from "@/controller/spocFacet.controller";
 import { createIdList, idListBody, idListInfo } from "@/controller/spocIdList.controller";
+import { waMessages, waSummary, waSummaryQuery } from "@/controller/spocWhatsApp.controller";
 import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
@@ -82,6 +83,9 @@ router.get("/filter-options", read, spocFilterOptions);
 router.get("/facet", read, validate.query(facetQuery), spocFacet);
 // CASPA's "Client / SPOC IDs" upload filter (admins + developers; checked in the controller)
 router.post("/id-lists", read, validate.body(idListBody), createIdList);
+// CASPA's WhatsApp filter choices and the summary bar above the table (read only)
+router.get("/wa-messages", read, waMessages);
+router.get("/wa-summary", read, validate.query(waSummaryQuery), waSummary);
 router.get("/id-lists/:id", read, validate.params(idParams), idListInfo);
 router.post("/", authorize("spocs.create"), validate.body(createSpocBody), createSpoc);
 

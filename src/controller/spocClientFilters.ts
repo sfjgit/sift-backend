@@ -125,6 +125,37 @@ export const programClientIds = async (key: "skilling" | "placement"): Promise<s
   return rows.map((r) => r.id);
 };
 
+/**
+ * CASPA's WhatsApp filter (b2ispoc_waFilterWhere): a WhatsApp send to this SPOC that is
+ *   sent       not failed                       delivered  + a delivery, read or reply
+ *   read       + read or replied                replied    + a reply
+ *   failed     not delivered                    notsent    NO send matching the rest
+ * narrowed to one message and a sent-between range. "Not sent" + a message = the SPOCs that never
+ * got that message. (CASPA also matches other SPOC rows with the same mobile; ours are per SPOC.)
+ */
+export const waSendWhere = (q: Pick<ListSpocsQuery, "waSt" | "waM" | "waDf" | "waDt">): Prisma.CampaignRecipientWhereInput => {
+  const ok: Prisma.CampaignRecipientWhereInput = { status: { not: "FAILED" } };
+  const byStatus: Record<string, Prisma.CampaignRecipientWhereInput> = {
+    failed: { status: "FAILED" },
+    delivered: { ...ok, OR: [{ deliveredAt: { not: null } }, { openedAt: { not: null } }, { repliedAt: { not: null } }] },
+    read: { ...ok, OR: [{ openedAt: { not: null } }, { repliedAt: { not: null } }] },
+    replied: { repliedAt: { not: null } },
+  };
+  const m = q.waM;
+  return {
+    sentAt: {
+      not: null,
+      ...(q.waDf && { gte: new Date(`${q.waDf}T00:00:00+05:30`) }),
+      ...(q.waDt && { lt: new Date(new Date(`${q.waDt}T00:00:00+05:30`).getTime() + 86_400_000) }),
+    },
+    campaign: {
+      channel: "WHATSAPP",
+      ...(m && (m.startsWith("c:") ? { id: m.slice(2) } : { waProgrammeId: m })),
+    },
+    ...(byStatus[q.waSt ?? ""] ?? ok),
+  };
+};
+
 export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput[]> => {
   const out: Prisma.ClientSpocWhereInput[] = [];
 
@@ -150,6 +181,11 @@ export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.Clien
 
   if (q.distance?.length) out.push(distanceWhere(q.distance));
   if (q.desig?.length) out.push(await designationWhere(q.desig));
+
+  if (q.waSt || q.waM || q.waDf || q.waDt) {
+    const some = { campaignRecipients: { some: waSendWhere(q) } };
+    out.push(q.waSt === "notsent" ? { NOT: some } : some);
+  }
 
   // CASPA's Programs (clients) chips — one state per programme, the last one picked wins
   const prog = new Map((q.prog ?? []).map((t) => t.split(":") as ["skilling" | "placement", "has" | "no"]));

@@ -513,6 +513,12 @@ export const listSpocsQuery = z.object({
       z.array(z.string().trim().min(1).max(300).transform((d) => d.replace(/%2C/gi, ","))).max(200),
     )
     .optional(),
+  // CASPA's WhatsApp filter (wa_st / wa_m / wa_df / wa_dt): status, one message (a WaProgramme id,
+  // or "c:<campaign id>" for a campaign with no programme), sent between these India days
+  waSt: z.enum(["notsent", "sent", "delivered", "read", "replied", "failed"]).optional(),
+  waM: z.string().trim().regex(/^(c:)?[0-9a-f-]{36}$/i).optional(),
+  waDf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  waDt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   // CASPA's "Programs (clients)" chips: ?prog=skilling:has&prog=placement:no — one state per programme,
   // read off the client's Skilling Programs / Placement Execution lists
   prog: csv(z.enum(["skilling:has", "skilling:no", "placement:has", "placement:no"])),
