@@ -3051,3 +3051,26 @@ model SpocIdList {
 
   @@index([userId])
 }
+
+/// CASPA tbl_calendly_meetings (filled by its calendly_sync.php): a Calendly booking. Matched to SPOCs
+/// by the last 10 digits of the mobile, as CASPA does — a SPOC whose number arrives later still matches.
+model CalendlyBooking {
+  id            String    @id @default(uuid())
+  tenantId      String
+  legacyCaspaId Int?
+  phoneLast10   String
+  inviteeName   String?
+  inviteeEmail  String?
+  eventName     String?
+  eventStatus   String? // active | canceled
+  startTime     DateTime?
+  endTime       DateTime?
+  bookedAt      DateTime?
+  joinUrl       String?
+  cancelReason  String?
+  notes         String?
+  createdAt     DateTime  @default(now())
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([phoneLast10])
+}

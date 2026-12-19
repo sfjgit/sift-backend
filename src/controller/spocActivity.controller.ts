@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import prisma from "@/utils/prisma/client";
+import { calendlyList } from "@/services/calendly.service";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
 import { notFound } from "@/utils/httpError";
 
@@ -17,13 +18,13 @@ export const spocActivity = async (req: Request, res: Response) => {
   const s = await prisma.clientSpoc.findFirst({
     where: { AND: [await spocListWhere(req, EMPTY_LIST_QUERY), { id }] },
     select: {
-      id: true, firstName: true, lastName: true, designation: true,
+      id: true, firstName: true, lastName: true, designation: true, phone: true,
       salesStatus: { select: { label: true } },
       client: { select: { id: true, name: true } },
     },
   });
   if (!s) throw notFound("SPOC");
-  const [notes, tasks, statusLog, marks, mails] = await Promise.all([
+  const [notes, tasks, statusLog, marks, mails, calendly] = await Promise.all([
     prisma.clientNote.findMany({
       where: { spocId: id },
       select: { id: true, content: true, createdAt: true, editedAt: true, author: PERSON },
@@ -52,6 +53,7 @@ export const spocActivity = async (req: Request, res: Response) => {
       select: { id: true, status: true, sentAt: true, repliedAt: true, campaign: { select: { id: true, name: true } } },
       orderBy: [{ sentAt: { sort: "desc", nulls: "last" } }],
     }),
+    calendlyList(s.phone),
   ]);
   res.json({
     success: true,
@@ -71,6 +73,8 @@ export const spocActivity = async (req: Request, res: Response) => {
         marks: marks.map((m) => ({ id: m.id, status: (m.meta as { status?: string } | null)?.status ?? m.summary, at: m.createdAt, by: name(m.actor) ?? (m.meta as { by?: string } | null)?.by ?? null })),
         campaigns: mails.map((r) => ({ id: r.id, status: r.status, sentAt: r.sentAt, repliedAt: r.repliedAt, campaign: r.campaign })),
       },
+      // CASPA: the Calendly meetings this SPOC booked, matched by mobile
+      calendly,
     },
   });
 };

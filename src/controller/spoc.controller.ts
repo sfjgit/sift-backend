@@ -12,6 +12,7 @@ import { toNameKey } from "@/utils/names";
 import { notifyUsers } from "@/services/notification.service";
 import { clientFilterWhere, workedClient, workedSpoc } from "@/controller/spocClientFilters";
 import { idsetWhere } from "@/controller/spocIdList.controller";
+import { calendlyFor } from "@/services/calendly.service";
 import { emailUsers, workEmailHtml } from "@/services/email.service";
 import type { PermissionMap } from "@/services/permission.service";
 import { definedOnly, pageMeta, toSkipTake } from "@/utils/pagination";
@@ -608,10 +609,15 @@ export const listSpocs = async (req: Request, res: Response) => {
     }),
   ]);
 
-  const [reach, extras] = await Promise.all([reachFor(spocs.map((s) => s.id)), rowExtras(spocs)]);
+  const [reach, extras, meet] = await Promise.all([reachFor(spocs.map((s) => s.id)), rowExtras(spocs), calendlyFor(spocs)]);
   res.json({
     success: true,
-    data: spocs.map((s) => ({ ...toSpocResponse(s, req.permissions!), reach: reach.get(s.id) ?? EMPTY_REACH, ...extras(s) })),
+    data: spocs.map((s) => ({
+      ...toSpocResponse(s, req.permissions!),
+      // + CASPA's Calendly line under the mobile (bookings matched by number)
+      reach: { ...(reach.get(s.id) ?? EMPTY_REACH), meet: meet.get(s.id) ?? null },
+      ...extras(s),
+    })),
     meta: pageMeta(total, q.page, q.limit),
   });
 };
