@@ -22,6 +22,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { clientScopeWhere, getReportingLineIds, spocScopeWhere } from "@/services/scope.service";
+import { programClientIds, workedClient } from "@/controller/spocClientFilters";
 
 export const coverageQuery = z.object({
   businessUnitId: z.string().uuid().optional(),
@@ -193,7 +194,7 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
 async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
   const rows = await prisma.$queryRaw<SpocOnePass[]>`
     WITH scoped AS (
-      SELECT s.id, s.email, s.phone, s."linkedinUrl", s."clientId", s."leadStage", s."callPriority"
+      SELECT s.id, s.email, s.phone, s."linkedinUrl", s."clientId", s."leadStage", s."callPriority", s."callStatus"
       FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
       WHERE ${where}
     ), dup AS (
@@ -215,13 +216,13 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
       (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'MQL')::int AS mql,
       (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'SQL')::int AS sql_,
       (SELECT COUNT(*) FROM scoped WHERE "callPriority" = true)::int AS call_priority,
-      -- "worked": somebody has actually touched this SPOC — a task, a note, a logged call or
-      -- any recorded activity. CASPA's worked/not-worked chips, on our tables.
+      -- "worked" = CASPA's b2ispoc_workedCond: a call status, a comment, a task or call history.
+      -- Same rule as spocClientFilters.workedSpoc, which the chip filters with.
       (SELECT COUNT(*) FROM scoped x WHERE
-           EXISTS (SELECT 1 FROM "WorkTask"       t WHERE t."spocId" = x.id)
+           x."callStatus" IS NOT NULL
+        OR EXISTS (SELECT 1 FROM "WorkTask"       t WHERE t."spocId" = x.id)
         OR EXISTS (SELECT 1 FROM "ClientNote"     n WHERE n."spocId" = x.id)
-        OR EXISTS (SELECT 1 FROM "SpocCallEvent"  e WHERE e."spocId" = x.id)
-        OR EXISTS (SELECT 1 FROM "ClientActivity" a WHERE a."spocId" = x.id))::int AS worked,
+        OR EXISTS (SELECT 1 FROM "SpocCallEvent"  e WHERE e."spocId" = x.id))::int AS worked,
       (SELECT COUNT(*) FROM scoped x WHERE
         EXISTS (SELECT 1 FROM "CampaignRecipient" r WHERE r."spocId" = x.id AND r."sentAt" IS NOT NULL))::int AS wa_sent`;
   // the aggregate always yields exactly one row; the fallback is for the type only
@@ -304,7 +305,8 @@ export const getCoverage = async (req: Request, res: Response) => {
     withSpentFigure,
     workedClients,
     distinctCategories,
-    withSkilling,
+    skillingIds,
+    placementIds,
   ] = await Promise.all([
     // thirteen SPOC-side figures in one round trip — see spocOnePass() above
     spocOnePass(sliceSql),
@@ -332,15 +334,18 @@ export const getCoverage = async (req: Request, res: Response) => {
     // programmes coverage: clients that have at least one CSR skilling programme on file
     prisma.client.count({ where: { ...clients, csrPrograms: { some: {} } } }),
     prisma.clientCsr.count({ where: { client: clients, latestSpentRs: { not: null } } }),
-    // "worked" clients — somebody has a task, call or meeting on them (our definition; confirm)
-    prisma.client.count({ where: { ...clients, tasks: { some: {} } } }),
+    // CASPA cworked: clients with at least one worked SPOC
+    prisma.client.count({ where: { AND: [clients, workedClient] } }),
     prisma.clientCompany.groupBy({ by: ["categoryId"], where: { client: clients, categoryId: { not: null } }, _count: true }),
-    // Skilling programmes. CASPA reads this off the programme's Schedule VII sector, but the
-    // sector links did not come across in the migration (0 rows in ClientCsrProgramSector), so
-    // until they do this matches on the programme name — 472 of 3,210 programmes carry it.
-    prisma.client.count({
-      where: { ...clients, csrPrograms: { some: { nameKey: { contains: "skill" } } } },
-    }),
+    // CASPA's Programs (clients) chips: the client's Skilling Programs / Placement Execution lists
+    programClientIds("skilling"),
+    programClientIds("placement"),
+  ]);
+
+  // "All clients in scope (with or without a SPOC)" — CASPA's own wording for these chips
+  const [withSkilling, withPlacement] = await Promise.all([
+    prisma.client.count({ where: { AND: [clients, { id: { in: skillingIds } }] } }),
+    prisma.client.count({ where: { AND: [clients, { id: { in: placementIds } }] } }),
   ]);
 
   // names for the ids the group-bys came back with
@@ -387,9 +392,10 @@ export const getCoverage = async (req: Request, res: Response) => {
       programs: {
         withPrograms,
         withoutPrograms: Math.max(0, totalClients - withPrograms),
-        // name-matched until ClientCsrProgramSector is populated — see the query above
         withSkilling,
         withoutSkilling: Math.max(0, totalClients - withSkilling),
+        withPlacement,
+        withoutPlacement: Math.max(0, totalClients - withPlacement),
       },
       worked: {
         clients: workedClients,

@@ -10,7 +10,7 @@ import { assertLookupIds, assertLookups } from "@/services/lookup.service";
 import { logClientActivity } from "@/services/clientActivity.service";
 import { toNameKey } from "@/utils/names";
 import { notifyUsers } from "@/services/notification.service";
-import { clientFilterWhere } from "@/controller/spocClientFilters";
+import { clientFilterWhere, workedClient, workedSpoc } from "@/controller/spocClientFilters";
 import { idsetWhere } from "@/controller/spocIdList.controller";
 import { emailUsers, workEmailHtml } from "@/services/email.service";
 import type { PermissionMap } from "@/services/permission.service";
@@ -290,15 +290,11 @@ const contactChips = async (q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereIn
 const chipWhere = (q: ListSpocsQuery): Prisma.ClientSpocWhereInput[] => {
   const out: Prisma.ClientSpocWhereInput[] = [];
 
-  // touched by anyone: a task, a note, a logged call, or any recorded activity
-  const touched: Prisma.ClientSpocWhereInput[] = [
-    { tasks: { some: {} } },
-    { notesList: { some: {} } },
-    { callEvents: { some: {} } },
-    { activities: { some: {} } },
-  ];
-  if (q.worked === "yes") out.push({ OR: touched });
-  if (q.worked === "no") out.push({ AND: touched.map((t) => ({ NOT: t })) });
+  // CASPA's Worked chips (b2ispoc_workedCond) — see spocClientFilters.ts
+  if (q.worked === "yes") out.push(workedSpoc);
+  if (q.worked === "no") out.push({ NOT: workedSpoc });
+  if (q.worked === "cyes") out.push({ client: workedClient });
+  if (q.worked === "cno") out.push({ client: { NOT: workedClient } });
 
   // a campaign message actually went out (queued does not count as sent)
   const sent: Prisma.ClientSpocWhereInput = {
@@ -321,14 +317,7 @@ const chipWhere = (q: ListSpocsQuery): Prisma.ClientSpocWhereInput[] => {
     });
   }
 
-  // programmes live on the CLIENT, so these ask about the SPOC's client.
-  // Skilling is name-matched: the Schedule VII sector links did not survive the migration
-  // (ClientCsrProgramSector is empty), so this is a floor, not the truth.
-  const prog = (p: Prisma.ClientCsrProgramWhereInput) => ({ client: { csrPrograms: { some: p } } });
-  if (q.programme === "any") out.push(prog({}));
-  if (q.programme === "none") out.push({ NOT: prog({}) });
-  if (q.programme === "skilling") out.push(prog({ nameKey: { contains: "skill" } }));
-  if (q.programme === "noskilling") out.push({ NOT: prog({ nameKey: { contains: "skill" } }) });
+  // (CASPA's Programs chips, ?prog=, are applied in clientFilterWhere — they need a lookup)
 
   // drill-down from the "SPOCs by state" chart. "Not recorded" is the blank bar, and blanks are
   // NULL in this table (verified), so it asks for NULL rather than ''.

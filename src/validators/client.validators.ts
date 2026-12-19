@@ -479,7 +479,8 @@ export const listSpocsQuery = z.object({
   csrFy: csv(z.string().trim().min(1)),
   // CASPA's Worked / Programmes / WhatsApp chip rows, as filters on the roster.
   // "worked" = somebody has touched this SPOC: a task, a note, a logged call or any activity.
-  worked: z.enum(["yes", "no"]).optional(),
+  // yes/no = the SPOC; cyes/cno = its client has / has no worked SPOC (CASPA cworked / cnotworked)
+  worked: z.enum(["yes", "no", "cyes", "cno"]).optional(),
   wa: z.enum(["sent", "not"]).optional(),
   // CASPA breakdown drills: Camp S = put in an email campaign, WA = a WhatsApp went out
   reached: csv(z.enum(["mailed", "whatsapp"])),
@@ -512,7 +513,9 @@ export const listSpocsQuery = z.object({
       z.array(z.string().trim().min(1).max(300).transform((d) => d.replace(/%2C/gi, ","))).max(200),
     )
     .optional(),
-  programme: z.enum(["any", "none", "skilling", "noskilling"]).optional(),
+  // CASPA's "Programs (clients)" chips: ?prog=skilling:has&prog=placement:no — one state per programme,
+  // read off the client's Skilling Programs / Placement Execution lists
+  prog: csv(z.enum(["skilling:has", "skilling:no", "placement:has", "placement:no"])),
   // people sharing an address with somebody else — CASPA's "Duplicate email" chip
   duplicateEmail: z
     .enum(["true", "false"])

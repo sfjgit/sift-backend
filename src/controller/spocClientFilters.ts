@@ -95,6 +95,36 @@ export const designationWhere = async (picked: string[]): Promise<Prisma.ClientS
   return { OR: or };
 };
 
+/**
+ * CASPA's "worked" (b2ispoc_workedCond): a call status, a comment, a task or call history.
+ * On our tables: callStatus, a note on the SPOC, a task, a logged call. Not "any activity" —
+ * an import or a sales-status edit is not somebody working the SPOC.
+ */
+export const workedSpoc: Prisma.ClientSpocWhereInput = {
+  OR: [{ callStatus: { not: null } }, { notesList: { some: {} } }, { tasks: { some: {} } }, { callEvents: { some: {} } }],
+};
+/** CASPA cworked: the client has at least one worked SPOC */
+export const workedClient: Prisma.ClientWhereInput = { spocs: { some: { isActive: true, ...workedSpoc } } };
+
+/**
+ * Clients whose Skilling Programs / Placement Execution list has at least one entry with any
+ * non-blank value — CASPA's b2ispoc_progHasExpr ('[]', '[{}]' and blanks are "no"), and the same
+ * rule as the Coverage list (programmes.controller countPrograms).
+ */
+export const programClientIds = async (key: "skilling" | "placement"): Promise<string[]> => {
+  const col = Prisma.raw(key === "skilling" ? `"skillingPrograms"` : `"placementPrograms"`);
+  const rows = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT "clientId" AS id FROM "ClientCsr"
+    WHERE EXISTS (
+      SELECT 1 FROM jsonb_array_elements(
+        CASE jsonb_typeof(${col}) WHEN 'array' THEN ${col} WHEN 'object' THEN jsonb_build_array(${col}) ELSE '[]'::jsonb END
+      ) x(e)
+      WHERE jsonb_typeof(x.e) = 'object'
+        AND EXISTS (SELECT 1 FROM jsonb_each_text(x.e) kv WHERE btrim(coalesce(kv.value, '')) <> '')
+    )`;
+  return rows.map((r) => r.id);
+};
+
 export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereInput[]> => {
   const out: Prisma.ClientSpocWhereInput[] = [];
 
@@ -120,6 +150,13 @@ export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.Clien
 
   if (q.distance?.length) out.push(distanceWhere(q.distance));
   if (q.desig?.length) out.push(await designationWhere(q.desig));
+
+  // CASPA's Programs (clients) chips — one state per programme, the last one picked wins
+  const prog = new Map((q.prog ?? []).map((t) => t.split(":") as ["skilling" | "placement", "has" | "no"]));
+  for (const [key, state] of prog) {
+    const ids = await programClientIds(key);
+    out.push(state === "has" ? { clientId: { in: ids } } : { NOT: { clientId: { in: ids } } });
+  }
 
   for (const [code, vals] of Object.entries(techPairs(q.tech))) {
     out.push({
