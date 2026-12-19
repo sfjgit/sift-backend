@@ -3,6 +3,7 @@
 //
 // Campaigns, people-facing (JWT). n8n and the provider use /svc/campaigns/* instead.
 
+import { campaignHistory, campaignHistoryQuery } from "@/controller/campaignHistory.controller";
 import { Router } from "express";
 import { campaignDetail } from "@/controller/campaignDetail.controller";
 import { z } from "zod";
@@ -33,6 +34,8 @@ router.get("/templates", authorize("outreach.read"), listTemplates);
 router.post("/templates", authorize("outreach.manage"), validate.body(templateBody), createTemplate);
 router.patch("/templates/:id", authorize("outreach.manage"), validate.request({ params: idParams, body: templateBody }), updateTemplate);
 
+// CASPA 📜 Campaign History (own campaigns unless outreach.read; counted over your SPOCs)
+router.get("/history", authorize("spocs.read"), validate.query(campaignHistoryQuery), campaignHistory);
 router.get("/", authorize("outreach.read"), validate.query(campaignListQuery), listCampaigns);
 router.post("/", authorize("outreach.manage"), validate.body(campaignBody), createCampaign);
 // CASPA 📣 Campaign detail — salespeople too, for campaigns that reached their SPOCs
