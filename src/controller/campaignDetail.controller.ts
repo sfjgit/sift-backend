@@ -157,3 +157,77 @@ export const campaignDetail = async (req: Request, res: Response) => {
     },
   });
 };
+
+/**
+ * CASPA 📄 openCampaignTemplate (?api=campaign_content&spoc_id=&campaign=) → tplPreviewOverlay:
+ * the mail of every stage as it went to ONE SPOC, else the campaign's own text, else its template.
+ * Same visibility as the detail; a non-wide user may open only their own SPOCs' mails.
+ */
+export const campaignContent = async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const spocId = typeof req.query.spocId === "string" && req.query.spocId ? req.query.spocId : null;
+  if (spocId && !/^[0-9a-f-]{36}$/i.test(spocId)) throw ApiError(400, "Bad SPOC id", "BAD_REQUEST");
+  const c = await prisma.campaign.findFirst({
+    where: { id, tenantId: req.user.tenantId },
+    select: {
+      id: true, name: true, channel: true, createdById: true, audience: true,
+      template: { select: { name: true, messages: { select: { stage: true, subject: true, body: true } } } },
+      waTemplate: { select: { versionCode: true, bodyText: true } },
+      messages: { select: { stage: true, subject: true, body: true } },
+    },
+  });
+  if (!c) throw notFound("Campaign");
+  const wide = req.user.isSuperAdmin || !!req.permissions?.["outreach.read"] || c.createdById === req.user.id;
+  if (!wide) {
+    const mine = await spocListWhere(req, EMPTY_LIST_QUERY);
+    const touches = await prisma.campaignRecipient.findFirst({
+      where: { campaignId: id, spoc: { AND: [mine, ...(spocId ? [{ id: spocId }] : [])] } },
+      select: { id: true },
+    });
+    if (!touches) throw ApiError(403, "This mail is not visible to you.", "FORBIDDEN");
+  }
+  const label = (st: string) => (c.channel === "WHATSAPP" ? "WhatsApp message" : LABEL[st]!);
+  const sorted = <T extends { stage: string }>(xs: T[]) => [...xs].sort((a, b) => ORDER.indexOf(a.stage) - ORDER.indexOf(b.stage));
+  type Stage = { stage: string; label: string; subject: string; body: string };
+  let stages: Stage[] = [];
+  let source: "spoc" | "campaign" | "template" | "" = "";
+  let spoc: { id: string; name: string; email: string | null } | null = null;
+  if (spocId) {
+    const rows = await prisma.campaignRecipient.findMany({
+      where: { campaignId: id, spocId, OR: [{ body: { not: null } }, { subject: { not: null } }] },
+      select: { stage: true, subject: true, body: true, email: true, sentAt: true, spoc: { select: { firstName: true, lastName: true, email: true } } },
+      orderBy: { sentAt: "desc" },
+    });
+    const seen = new Set<string>();
+    for (const r of sorted(rows)) {
+      if (seen.has(r.stage)) continue;
+      seen.add(r.stage);
+      stages.push({ stage: r.stage, label: label(r.stage), subject: r.subject ?? "", body: r.body ?? "" });
+    }
+    if (stages.length) source = "spoc";
+    const s = rows[0]?.spoc ?? (await prisma.clientSpoc.findUnique({ where: { id: spocId }, select: { firstName: true, lastName: true, email: true } }));
+    if (s) spoc = { id: spocId, name: `${s.firstName} ${s.lastName ?? ""}`.trim(), email: rows[0]?.email ?? s.email };
+  }
+  if (!stages.length && c.channel === "WHATSAPP" && c.waTemplate?.bodyText) {
+    stages = [{ stage: "FRESH", label: label("FRESH"), subject: "", body: c.waTemplate.bodyText }];
+    source = "template";
+  } else if (!stages.length && c.messages.length) {
+    stages = sorted(c.messages).map((m) => ({ stage: m.stage, label: label(m.stage), subject: m.subject ?? "", body: m.body }));
+    source = "campaign";
+  } else if (!stages.length && c.template?.messages.length) {
+    stages = sorted(c.template.messages).map((m) => ({ stage: m.stage, label: label(m.stage), subject: m.subject ?? "", body: m.body }));
+    source = "template";
+  }
+  const caspa = ((c.audience ?? {}) as { caspa?: { templateName?: string; templateType?: string } }).caspa;
+  res.json({
+    success: true,
+    data: {
+      campaign: { id: c.id, name: c.name, channel: c.channel },
+      spoc,
+      templateName: c.template?.name ?? caspa?.templateName ?? c.waTemplate?.versionCode ?? null,
+      templateType: caspa?.templateType ?? null,
+      source,
+      stages,
+    },
+  });
+};
