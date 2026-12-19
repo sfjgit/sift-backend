@@ -32,7 +32,7 @@ export const coverageQuery = z.object({
   owner: z.enum(["me", "team", "all"]).default("all"),
   search: z.string().trim().max(200).optional(),
   /** CASPA's segment tabs — the cards must narrow with the grid, not sit above it saying 47,619 */
-  segment: z.enum(["it", "nonit", "impl", "donor"]).optional(),
+  segment: z.enum(["it", "nonit", "itexp", "impl", "donor"]).optional(),
 });
 export type CoverageQuery = z.infer<typeof coverageQuery>;
 

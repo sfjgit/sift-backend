@@ -411,7 +411,7 @@ const csrRole = (code: string): Prisma.ClientSpocWhereInput => ({
   client: { csr: { csrRole: { code } } },
 });
 
-export const SEGMENTS = ["it", "nonit", "impl", "donor"] as const;
+export const SEGMENTS = ["it", "nonit", "itexp", "impl", "donor"] as const;
 export type Segment = (typeof SEGMENTS)[number];
 
 export const segmentWhere = (seg: Segment | undefined): Prisma.ClientSpocWhereInput | null => {
@@ -421,6 +421,9 @@ export const segmentWhere = (seg: Segment | undefined): Prisma.ClientSpocWhereIn
     // "or no industry on file" is deliberate — CASPA's `industry IS NULL OR NOT isIt`
     case "nonit":
       return { NOT: isItClient };
+    // CASPA IT-Expenses tab: clients with tbl_csr.it_expenses on file
+    case "itexp":
+      return { client: { csr: { AND: [{ itExpenses: { not: null } }, { itExpenses: { not: "" } }] } } };
     case "impl":
       return csrRole("IMPLEMENTING_AGENCY");
     case "donor":
@@ -574,11 +577,12 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
   // the number the FILTERED figure is measured against, and a tab that would open empty should
   // say so before it is clicked rather than after.
   const base = await spocListWhere(req, { ...EMPTY_LIST_QUERY } as ListSpocsQuery);
-  const [total, it, impl, donor] = await Promise.all([
+  const [total, it, impl, donor, itexp] = await Promise.all([
     prisma.clientSpoc.count({ where: base }),
     prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("it")!] } }),
     prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("impl")!] } }),
     prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("donor")!] } }),
+    prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("itexp")!] } }),
   ]);
 
   res.json({
@@ -591,7 +595,7 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
       csrFy: take("csrFy"),
       csrCategory: take("csrCategory"),
       total,
-      segments: { all: total, it, nonit: Math.max(0, total - it), impl, donor },
+      segments: { all: total, it, nonit: Math.max(0, total - it), itexp, impl, donor },
     },
   });
 };
