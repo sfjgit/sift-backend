@@ -45,6 +45,7 @@ import deliveryTrackingRoutes from "./deliveryTracking.routes";
 import callPriorityRoutes from "./callPriority.routes";
 import leadsRoutes from "./leads.routes";
 import repliesRoutes from "./replies.routes";
+import whatsappRoutes from "./whatsapp.routes";
 import spocReleaseRoutes from "./spocRelease.routes";
 import { docsEnabled, docsRouter } from "@/docs/docs.routes";
 
@@ -96,6 +97,7 @@ router.use("/delivery-tracking", deliveryTrackingRoutes);
 router.use("/call-priority", callPriorityRoutes);
 router.use("/leads", leadsRoutes);
 router.use("/replies", repliesRoutes);
+router.use("/whatsapp", whatsappRoutes);
 // SPOC release / takeover requests (CASPA approve_spocs.php)
 router.use("/spoc-releases", spocReleaseRoutes);
 router.use("/meetings", meetingRouter);

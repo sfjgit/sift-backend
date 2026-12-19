@@ -351,6 +351,7 @@ model Tenant {
   weeklyReviews       WeeklyReview[]
   deliveryTrackings   DeliveryTracking[]
   replyAnswers        ReplyAnswer[]
+  waProgrammes        WaProgramme[]
   spocReleaseRequests SpocReleaseRequest[]
   campaignTemplates   CampaignTemplate[]
 
@@ -2502,6 +2503,11 @@ model Campaign {
   /// the template later never rewrites what a campaign already sent.
   templateId String?
   template   CampaignTemplate? @relation(fields: [templateId], references: [id])
+  /// WhatsApp: the approved programme + template it sends (CASPA wa_send_requests.programme_id)
+  waProgrammeId String?
+  waProgramme   WaProgramme? @relation(fields: [waProgrammeId], references: [id])
+  waTemplateId  String?
+  waTemplate    WaTemplate?  @relation(fields: [waTemplateId], references: [id])
 
   /// skip anyone this campaign's creator has already campaigned (CASPA's duplicate guard)
   skipAlreadyCampaigned Boolean @default(true)
@@ -2899,4 +2905,80 @@ model DeliveryTracking {
   @@index([tenantId, year, month, week])
   @@index([tenantId, year, month])
   @@index([userId, year, month, week])
+}
+
+// ── WhatsApp: CASPA's approved messages (19 Dec 2026) ────────────────────────────
+// CASPA's WhatsApp app keeps a catalogue of PROGRAMMES (what we pitch), each with message
+// TEMPLATES (the wording, {{1}} name · {{2}} designation · {{3}} organisation), each registered
+// with the provider as COPIES (Meta-approved template names, each good for `capacity` sends).
+// A salesperson may only send an approved, current programme whose template still has a copy
+// with room. sift never sends: it queues a WHATSAPP campaign and n8n sends it.
+
+model WaProgramme {
+  id            String  @id @default(uuid())
+  tenantId      String
+  tenant        Tenant  @relation(fields: [tenantId], references: [id])
+  legacyCaspaId Int?
+  name          String
+  serviceLine   String? // csr / kaas / taas / all
+  recordType    String? // which list it is for: CSR (enterprise) / B2I / B2G / ALL
+  category      String?
+  summary       String?
+  bookingUrl    String?
+  imageUrl      String?
+  occasion      String?
+  status        String  @default("draft") // approved / draft / paused
+  isCurrent     Boolean @default(false)
+
+  templates WaTemplate[]
+  campaigns Campaign[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([tenantId, status, isCurrent])
+}
+
+model WaTemplate {
+  id            String      @id @default(uuid())
+  programmeId   String
+  programme     WaProgramme @relation(fields: [programmeId], references: [id], onDelete: Cascade)
+  legacyCaspaId Int?        @unique
+  versionCode   String?
+  audienceLabel String?
+  roleKeywords  String?
+  priority      Int         @default(0)
+  isDefault     Boolean     @default(false)
+  headerType    String? // none / image / text
+  bodyText      String
+  footerText    String?
+  buttons       Json?
+  status        String      @default("draft") // approved / rejected / draft
+
+  copies    WaTemplateCopy[]
+  campaigns Campaign[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([programmeId, status])
+}
+
+model WaTemplateCopy {
+  id            String     @id @default(uuid())
+  templateId    String
+  template      WaTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  legacyCaspaId Int?       @unique
+  provider      String // emovur / payperwa / smartping
+  templateName  String // the name the provider approved
+  capacity      Int        @default(0)
+  used          Int        @default(0)
+  status        String // approved / used_up / retired / rejected / held / needed
+  approvedAt    DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([templateId, status])
 }

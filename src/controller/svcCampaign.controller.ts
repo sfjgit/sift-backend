@@ -48,6 +48,14 @@ export const svcAudience = async (req: Request, res: Response) => {
       id: true, tenantId: true, channel: true, status: true, audience: true,
       createdById: true, skipAlreadyCampaigned: true,
       messages: { where: { stage }, select: { subject: true, body: true } },
+      // WhatsApp: the approved template; the provider needs its approved NAME + variables, not text
+      waProgramme: { select: { imageUrl: true } },
+      waTemplate: {
+        select: {
+          headerType: true,
+          copies: { where: { status: "approved" }, select: { provider: true, templateName: true, capacity: true, used: true } },
+        },
+      },
     },
   });
   if (!campaign) throw notFound("Campaign");
@@ -113,9 +121,14 @@ export const svcAudience = async (req: Request, res: Response) => {
         id: true,
         email: true,
         phone: true,
-        spoc: { select: { firstName: true, lastName: true, client: { select: { name: true } } } },
+        spoc: { select: { firstName: true, lastName: true, designation: true, client: { select: { name: true } } } },
       },
     });
+
+    // the copy with the most room left (CASPA rotates copies; each is good for `capacity` sends)
+    const copy = campaign.waTemplate?.copies
+      .filter((c) => c.used < c.capacity)
+      .sort((a, b) => b.capacity - b.used - (a.capacity - a.used))[0];
 
     return recipients.map((r) => {
       const who = {
@@ -128,6 +141,17 @@ export const svcAudience = async (req: Request, res: Response) => {
         to: campaign.channel === "WHATSAPP" ? r.phone : r.email,
         subject: message.subject ? merge(message.subject, who) : null,
         body: merge(message.body, who),
+        // WhatsApp template send: {{1}} name · {{2}} designation · {{3}} organisation (CASPA template_vars)
+        ...(campaign.channel === "WHATSAPP" && campaign.waTemplate && {
+          template: copy
+            ? {
+                name: copy.templateName,
+                provider: copy.provider,
+                vars: { "1": r.spoc.firstName, "2": r.spoc.designation ?? "", "3": r.spoc.client.name },
+                headerImageUrl: campaign.waTemplate.headerType === "image" ? (campaign.waProgramme?.imageUrl ?? null) : null,
+              }
+            : null,
+        }),
       };
     });
   });
@@ -260,4 +284,30 @@ export const svcWebhook = async (req: Request, res: Response) => {
   }
 
   res.json({ success: true, data: { applied, unmatched } });
+};
+
+// ── 0. GET /svc/campaigns/due  (n8n asks what to send: scheduled, due, with someone still pending)
+export const svcDue = async (_req: Request, res: Response) => {
+  const now = new Date();
+  const rows = await prisma.campaign.findMany({
+    where: {
+      status: { in: ["SCHEDULED", "RUNNING"] },
+      OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
+    },
+    select: {
+      id: true, campaignNo: true, name: true, channel: true, status: true, scheduledAt: true, tenantId: true,
+      waTemplateId: true,
+      _count: { select: { recipients: { where: { status: "PENDING" } } } },
+    },
+    orderBy: { scheduledAt: "asc" },
+    take: 200,
+  });
+  res.json({
+    success: true,
+    data: rows.map((r) => ({
+      id: r.id, campaignNo: r.campaignNo, name: r.name, channel: r.channel, status: r.status, scheduledAt: r.scheduledAt,
+      templateSend: !!r.waTemplateId,
+      pending: r._count.recipients,
+    })),
+  });
 };

@@ -30,6 +30,36 @@ so n8n receives ready-to-send text.
 
 ---
 
+## 0. What is due  — `GET /svc/campaigns/due`  (added 19 Dec 2026)
+Poll this (every few minutes). It lists campaigns that are `SCHEDULED` / `RUNNING`, due now
+(`scheduledAt` empty or past), with how many recipients are still `pending`. Salespeople's
+WhatsApp sends from the CRM (the 1:1 pop-up and "WhatsApp selected") arrive here as one
+`WHATSAPP` campaign per click, with `templateSend: true` and their recipients already pending.
+
+```json
+{ "success": true, "data": [
+  { "id": "uuid", "campaignNo": "CMP-2026-0412", "name": "WhatsApp · Kaas_sap_14-12-2026 · 2026-12-19",
+    "channel": "WHATSAPP", "status": "SCHEDULED", "scheduledAt": "…", "templateSend": true, "pending": 3 } ] }
+```
+For each, pull the audience (step 1) and confirm the dispatch (step 2) as usual.
+
+### WhatsApp template sends
+WhatsApp only lets a business start a chat with a **provider-approved template**. When the
+campaign is a template send, each recipient in step 1 also carries:
+
+```json
+"template": {
+  "name": "kaas_sap_14_12_2026_g1_w3_c01",
+  "provider": "emovur",
+  "vars": { "1": "Asha", "2": "Head CSR", "3": "Acme Ltd" },
+  "headerImageUrl": "https://…"
+}
+```
+Send `name` with `vars` as the body parameters ({{1}} name, {{2}} designation, {{3}} organisation),
+and the image header when `headerImageUrl` is set. `body` is the same wording for display only.
+`template` is `null` when every approved copy of that template is used up: do not send those
+(report them FAILED in step 2 or leave them pending).
+
 ## 1. Pull the audience  — `GET /svc/campaigns/:id/audience?stage=FRESH`
 `stage` is `FRESH` or `FU1`..`FU5` — which message you are sending on this run (defaults to
 `FRESH`). The CRM resolves the campaign's saved filter to live SPOCs (only **approved, active**
