@@ -352,6 +352,7 @@ model Tenant {
   deliveryTrackings   DeliveryTracking[]
   replyAnswers        ReplyAnswer[]
   waProgrammes        WaProgramme[]
+  preMqlEntries       PreMqlEntry[]
   spocReleaseRequests SpocReleaseRequest[]
   campaignTemplates   CampaignTemplate[]
 
@@ -592,6 +593,9 @@ model User {
   deliveryTrackings        DeliveryTracking[]   @relation("DeliveryTrackingUser")
   deliveryTrackingsCreated DeliveryTracking[]   @relation("DeliveryTrackingCreatedBy")
   replyAnswersHandled      ReplyAnswer[]        @relation("ReplyAnswerBy")
+  preMqlAdded              PreMqlEntry[]        @relation("PreMqlAddedBy")
+  preMqlSpocBy             PreMqlEntry[]        @relation("PreMqlSpocBy")
+  preMqlDeleted            PreMqlEntry[]        @relation("PreMqlDeletedBy")
   spocReleasesRaised       SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
   spocReleasesOwned        SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
   spocReleasesDecided      SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
@@ -786,6 +790,7 @@ model Client {
   csrPrograms         ClientCsrProgram[]
   outreachPacks       OutreachPack[]
   stepRuns            StepRun[]
+  preMqlEntries       PreMqlEntry[]
   assignments         ClientAssignment[]
 
   createdAt DateTime @default(now())
@@ -1047,6 +1052,7 @@ model ClientSpoc {
 
   assignments   ClientSpocAssignment[]
   activities    ClientActivity[]
+  preMqlEntries PreMqlEntry[]
   contacts      PersonContact[]
   outreachPacks OutreachPack[]
   stepRuns      StepRun[]              @relation("StepRunSpoc")
@@ -2981,4 +2987,35 @@ model WaTemplateCopy {
   updatedAt DateTime @updatedAt
 
   @@index([templateId, status])
+}
+
+// ── CASPA "＋ Add Pre MQL" (tbl_premql_manual_leads, 19 Dec 2026) ─────────────────
+// A SPOC who came back by call / WhatsApp / LinkedIn / email / walk-in, recorded by hand: who,
+// when the call came in, how, remarks, and (optionally) the salesperson to own it — who is then
+// added to the client's Assigned Sales. Counts as a Pre MQL lead. Deleting keeps the row.
+model PreMqlEntry {
+  id            String     @id @default(uuid())
+  tenantId      String
+  tenant        Tenant     @relation(fields: [tenantId], references: [id])
+  legacyCaspaId Int?
+  spocId        String
+  spoc          ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  clientId      String
+  client        Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  source        String // Call / WhatsApp / LinkedIn / Email / Walk-in / Other
+  receivedAt    DateTime
+  remarks       String?
+  spocById      String?
+  spocBy        User?      @relation("PreMqlSpocBy", fields: [spocById], references: [id])
+  createdById   String
+  createdBy     User       @relation("PreMqlAddedBy", fields: [createdById], references: [id])
+  deletedAt     DateTime?
+  deletedById   String?
+  deletedBy     User?      @relation("PreMqlDeletedBy", fields: [deletedById], references: [id])
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([tenantId, deletedAt, receivedAt])
+  @@index([spocId])
 }
