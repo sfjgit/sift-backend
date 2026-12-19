@@ -2,6 +2,7 @@
 // Path: src/routes/spoc.routes.ts
 
 import { Router } from "express";
+import { spocActivity } from "@/controller/spocActivity.controller";
 import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
@@ -110,6 +111,8 @@ router.patch(
 // out of scope = 404, never 403
 // CASPA lead journey: reply → meeting → proposal → deal, and everything around it
 router.get("/:id/journey", read, validate.params(idParams), spocJourney);
+// CASPA SPOC activity pop-up: Comments · Tasks · Sales Status · Emails
+router.get("/:id/activity", authorize("spocs.read"), validate.params(idParams), spocActivity);
 router.get("/:id", read, validate.params(idParams), getSpocById);
 router.get("/:id/contacts", read, validate.params(idParams), listSpocContacts);
 router.post(
