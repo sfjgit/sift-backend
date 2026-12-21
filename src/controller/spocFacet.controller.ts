@@ -11,7 +11,7 @@ import { Request, Response } from "express";
 import { z } from "zod";
 import prisma from "@/utils/prisma/client";
 import { spocListWhere } from "@/controller/spoc.controller";
-import { DES_PRIORITY_TOKEN, TOKEN_COLS, priorityDesignationWhere, tokens } from "@/controller/spocClientFilters";
+import { DES_PRIORITY_TOKEN, TOKEN_COLS, desigLineFor, priorityDesignationWhere, tokens } from "@/controller/spocClientFilters";
 import { DISTANCE_BUCKETS, listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 
 /** fields on the SPOC row itself: one GROUP BY */
@@ -94,7 +94,7 @@ export const spocFacet = async (req: Request, res: Response) => {
     // choice on top with the SPOCs it covers — CASPA's desPrioDecorate
     const [rows, prio] = await Promise.all([
       prisma.clientSpoc.groupBy({ by: ["designation"], where, _count: { _all: true } }),
-      priorityDesignationWhere().then((p) => prisma.clientSpoc.count({ where: { AND: [where, p] } })),
+      desigLineFor(q.serviceLineId).then(priorityDesignationWhere).then((p) => prisma.clientSpoc.count({ where: { AND: [where, p] } })),
     ]);
     for (const r of rows) add(r.designation, r._count._all);
     const data = [

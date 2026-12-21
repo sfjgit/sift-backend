@@ -12,6 +12,7 @@
 //                                      but their values ARE lists, so a part is what people pick)
 //   like  substring                  → the 11 technographics
 
+import { DES_PRIORITY_RE, desigLine, type DesigLine } from "@/config/desigPriority";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { DISTANCE_BUCKETS, type ListSpocsQuery } from "@/validators/client.validators";
@@ -64,33 +65,43 @@ export const techPairs = (tech: string[] | undefined): Record<string, string[]> 
 };
 
 /**
- * CASPA's "Priority designations (P1–P4)" (view_spoc_csr_dashboard.php L441–487): a title counts
- * when it has a TOPIC word AND a LEVEL word ("Manager CSR" or "CSR Executive" alone do not).
- *   P1 Head / Director / General Manager - CSR, Sustainability, ESG, EHS
- *   P2 Lead / Senior or Chief Manager / DGM / AGM / Deputy Head / Programme Manager
- *   P3 Chief … Officer / Executive or Whole-time Director / CSR Committee
- *   P4 Vice President (Senior / Associate / Assistant / Deputy)
+ * CASPA's "Priority designations" — per service line since SL12 (src/config/desigPriority.ts):
+ *   CSR  (view_spoc_csr_dashboard.php L441–487): a TOPIC word (CSR / ESG / EHS / sustainability) AND a LEVEL word;
+ *   KaaS (and OEM) / TaaS (view_spoc_kaas/taas_dashboard.php): a LEVEL word AND a FUNCTION word, or an ALWAYS
+ *   title, and no EXCLUDE word.
+ * Which line: the one service line the roster is filtered to; none or several → CSR (the combined page's rule).
  * The patterns are CASPA's own, lower-case POSIX: Postgres `~` reads them as MySQL REGEXP did.
- * The page (FilterPanel.tsx) holds the same two patterns for its ★ marks.
  */
 export const DES_PRIORITY_TOKEN = "__priority__";
-const DES_PRIORITY_TOPIC_RE = "(^|[^a-z])(csr|esg|ehs)([^a-z]|$)|sustainab|social responsib";
-const DES_PRIORITY_LEVEL_RE =
-  "(^|[^a-z])(head|director|general manager|gm|dgm|agm|lead|senior manager|sr[.]? ?manager|chief|cso|program manager|programme manager|vice[ -]?president|vp|svp|avp|dvp|committee|chairman|chairperson)([^a-z]|$)";
 
-/** the designations in use that are priority ones — the pattern is re-read each time, so a
- *  title added tomorrow is covered without a code change */
-export const priorityDesignationWhere = async (): Promise<Prisma.ClientSpocWhereInput> => {
-  const rows = await prisma.$queryRaw<{ d: string }[]>`
-    SELECT DISTINCT designation AS d FROM "ClientSpoc"
-    WHERE lower(designation) ~ ${DES_PRIORITY_TOPIC_RE} AND lower(designation) ~ ${DES_PRIORITY_LEVEL_RE}`;
-  return { designation: { in: rows.map((r) => r.d) } };
+const slCodes = new Map<string, string | null>();
+/** the rules for a roster filtered to these service-line ids */
+export const desigLineFor = async (serviceLineIds?: string[] | null): Promise<DesigLine> => {
+  if (serviceLineIds?.length !== 1) return "CSR";
+  const id = serviceLineIds[0]!;
+  if (!slCodes.has(id)) {
+    const sl = await prisma.serviceLine.findUnique({ where: { id }, select: { code: true, name: true } });
+    slCodes.set(id, sl ? (sl.code ?? sl.name) : null);
+  }
+  return desigLine(slCodes.get(id));
 };
 
-export const designationWhere = async (picked: string[]): Promise<Prisma.ClientSpocWhereInput> => {
+/** the designations in use that are priority ones for this line — the pattern is re-read each time, so a
+ *  title added tomorrow is covered without a code change */
+export const priorityDesignationWhere = async (line: DesigLine = "CSR"): Promise<Prisma.ClientSpocWhereInput> => {
+  const r = DES_PRIORITY_RE[line];
+  const rows = await prisma.$queryRaw<{ d: string }[]>`
+    SELECT DISTINCT designation AS d FROM "ClientSpoc"
+    WHERE ((lower(designation) ~ ${r.topic} AND lower(designation) ~ ${r.level})
+           OR (${r.always} <> '' AND lower(designation) ~ ${r.always || "^$"}))
+      AND NOT (${r.exclude} <> '' AND lower(designation) ~ ${r.exclude || "^$"})`;
+  return { designation: { in: rows.map((x) => x.d) } };
+};
+
+export const designationWhere = async (picked: string[], line: DesigLine = "CSR"): Promise<Prisma.ClientSpocWhereInput> => {
   const others = picked.filter((v) => v !== DES_PRIORITY_TOKEN);
   const or: Prisma.ClientSpocWhereInput[] = [];
-  if (picked.includes(DES_PRIORITY_TOKEN)) or.push(await priorityDesignationWhere());
+  if (picked.includes(DES_PRIORITY_TOKEN)) or.push(await priorityDesignationWhere(line));
   if (others.length) or.push({ designation: { in: others, mode: "insensitive" } });
   return { OR: or };
 };
@@ -199,7 +210,7 @@ export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.Clien
   }
 
   if (q.distance?.length) out.push(distanceWhere(q.distance));
-  if (q.desig?.length) out.push(await designationWhere(q.desig));
+  if (q.desig?.length) out.push(await designationWhere(q.desig, await desigLineFor(q.serviceLineId)));
 
   if (q.mailStage) out.push(mailStageWhere(q.mailStage));
 

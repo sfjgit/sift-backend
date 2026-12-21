@@ -208,6 +208,7 @@ export const waList = async (req: Request, res: Response) => {
         spocBy: [s.handler.firstName, s.handler.lastName].filter(Boolean).join(" "),
         mobile: r.mobile, sState: s.state ?? "", stage: r.stage, nSent: r.nSent, nFailed: r.nFailed, lastAt: r.last, meet: m?.n ?? 0, meetC: m?.c ?? 0, meetAt: m?.last ?? null, meetEv: m?.event ?? null,
         personal: personal.get(id) ?? true,
+        sl: s.serviceLine?.code ?? null, // SL12: whose titles come first in the auto-pick
       };
     });
   } else {
