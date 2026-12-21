@@ -28,6 +28,7 @@ import {
   listCampaigns,
   updateCampaign,
 } from "@/controller/campaign.controller";
+import { postCampaign, postCampaignQuery } from "@/controller/postCampaign.controller";
 
 const router = Router();
 router.use(authenticateUser);
@@ -48,6 +49,8 @@ router.get("/saved-templates/:id", authorize("spocs.read"), validate.params(idPa
 
 // CASPA 📜 Campaign History (own campaigns unless outreach.read; counted over your SPOCs)
 router.get("/history", authorize("spocs.read"), validate.query(campaignHistoryQuery), campaignHistory);
+// H1 📈 Post Campaign: pre / post analysis of the e-mail campaigns in a date range (+ WhatsApp beside it)
+router.get("/post-analysis", authorize("spocs.read"), validate.query(postCampaignQuery), postCampaign);
 router.get("/", authorize("outreach.read"), validate.query(campaignListQuery), listCampaigns);
 router.post("/", authorize("outreach.manage"), validate.body(campaignBody), createCampaign);
 // CASPA 📣 Campaign detail — salespeople too, for campaigns that reached their SPOCs
