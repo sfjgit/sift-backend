@@ -299,7 +299,13 @@ const assignBody = checkBody.extend({
 export const createAssignBody = assignBody;
 
 export const createAssign = async (req: Request, res: Response) => {
-  const b = req.validatedBody as z.infer<typeof assignBody>;
+  const r = await assignCampaign(req, req.validatedBody as z.infer<typeof assignBody>);
+  res.status(r.campaign ? 201 : 200).json({ success: true, data: r });
+};
+
+/** Create & Assign for the person behind req — the handler above, and ⚡ Auto-Campaign (F4: one campaign per
+ *  sales person, one approval level, marked as its own source). */
+export async function assignCampaign(req: Request, b: z.infer<typeof assignBody>, opts: { oneLevel?: boolean; source?: string } = {}) {
   const tenantId = req.user.tenantId, me = req.user.id;
   if (b.date < istToday()) throw ApiError(400, "The campaign date is in the past", "PAST_DATE");
 
@@ -332,8 +338,7 @@ export const createAssign = async (req: Request, res: Response) => {
     throw ApiError(400, `No sender email is allocated to you for Business Unit CSR / Service Line ${b.category} / ${templateType === "personal" ? "Personalised" : "Generic"} template. Nothing was assigned — ask an admin to allocate one (Sender pool).`, "NO_SENDERS");
   if (!chk.ok.length) {
     // nothing created: the reasons are the answer (200, campaign null — the page shows them)
-    res.json({ success: true, data: { campaign: null, assigned: 0, message: "None of the selected SPOCs can go in this campaign", reasons: chk.reasons, blocks: chk.blocks, skipped: null, skipText: [] } });
-    return;
+    return { campaign: null, assigned: 0, message: "None of the selected SPOCs can go in this campaign", reasons: chk.reasons, blocks: chk.blocks, skipped: null, skipText: [] as string[] };
   }
 
   // rotation: start after the sender this person used last, among this pool
@@ -467,11 +472,7 @@ export const createAssign = async (req: Request, res: Response) => {
     skipped.sameSender && `${skipped.sameSender} — mailed before, and no sender other than last time's is left`,
   ].filter(Boolean) as string[];
   if (!final.length) {
-    res.json({
-      success: true,
-      data: { campaign: null, assigned: 0, message: `Nothing assigned: ${skipText.join("; ")}`, reasons: chk.reasons, blocks: chk.blocks, skipped, skipText },
-    });
-    return;
+    return { campaign: null, assigned: 0, message: `Nothing assigned: ${skipText.join("; ")}`, reasons: chk.reasons, blocks: chk.blocks, skipped, skipText };
   }
 
   // personalised: each SPOC's own six mails
@@ -500,7 +501,7 @@ export const createAssign = async (req: Request, res: Response) => {
         skipAlreadyCampaigned: false,
         templateId: b.mode === "template" ? (b.templateId ?? null) : null,
         audience: {
-          source: "Create & Assign",
+          source: opts.source ?? "Create & Assign",
           spocIds: final.map((f) => f.spocId),
           caspa: { date: b.date, time, category: b.category, templateName, templateType, resend: !!b.resend },
         } as Prisma.InputJsonValue,
@@ -530,23 +531,21 @@ export const createAssign = async (req: Request, res: Response) => {
     return c;
   });
   // straight into the 4-level approval (E10); n8n sends only what every level approved
-  await createApproval(tenantId, campaign.id, final.map((f) => f.spocId), b.category, b.category, me, false);
+  await createApproval(tenantId, campaign.id, final.map((f) => f.spocId), b.category, b.category, me, !!opts.oneLevel);
 
   const perSender: Record<string, number> = {};
   for (const f of final) perSender[f.sender] = (perSender[f.sender] ?? 0) + 1;
-  res.status(201).json({
-    success: true,
-    data: {
-      campaign: { id: campaign.id, name: campaign.name, date: b.date, time },
-      assigned: final.length,
-      perSender,
-      reasons: chk.reasons,
-      blocks: chk.blocks,
-      skipped,
-      skipText,
-    },
-  });
-};
+  return {
+    campaign: { id: campaign.id, name: campaign.name, date: b.date, time },
+    assigned: final.length,
+    message: undefined as string | undefined,
+    perSender,
+    reasons: chk.reasons,
+    blocks: chk.blocks,
+    skipped,
+    skipText,
+  };
+}
 
 // ── 4. meta: templates for this line, holidays, my sender pool with that day's room, and the auto time
 export const assignMetaQuery = z.object({

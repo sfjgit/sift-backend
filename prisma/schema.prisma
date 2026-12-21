@@ -3306,3 +3306,49 @@ model UserAiKey {
   updatedAt DateTime @updatedAt
   createdAt DateTime @default(now())
 }
+
+/// F3 — personalised-mail generation queue (CASPA's page-side queue for ?api=ptpl_generate, run on the server
+/// here): one SPOC per job, written with the person's OWN Claude key (F1) by the in-process worker
+/// (src/services/ai/ptplWorker.service.ts); the six mails land in PersonalTemplate (E6).
+/// status: queued | paused | running | done | skipped | failed | cancelled
+model PtplJob {
+  id           String    @id @default(uuid())
+  tenantId     String
+  userId       String
+  spocId       String
+  category     String    @default("CSR")
+  model        String
+  allowMissing Boolean   @default(false)
+  source       String    @default("manual") // manual | auto-campaign
+  status       String    @default("queued")
+  why          String?
+  costUsd      Decimal   @default(0) @db.Decimal(10, 4)
+  attempts     Int       @default(0)
+  createdAt    DateTime  @default(now())
+  startedAt    DateTime?
+  finishedAt   DateTime?
+
+  @@index([status, createdAt])
+  @@index([tenantId, userId, status])
+  @@index([spocId])
+}
+
+/// F4 — ⚡ Auto-Campaign settings (CASPA's hard-coded $PRECAMP_* lines, editable here by an admin): which client
+/// size bands, which sales people, how many SPOCs a day each (or a daily total split between them), how many per
+/// client, the model, and the daily auto-pilot (pick → write → one campaign per sales person) from a set time.
+model AutoCampaignConfig {
+  tenantId      String   @id
+  categories    String[] // client category bands, matched like CASPA: the label CONTAINS the band (spaces / case ignored)
+  salesUserIds  String[] // the sales people; empty = everyone found among the clients' SALES assignees
+  perSales      Int      @default(10)
+  totalCap      Int      @default(0) // > 0: a daily total divided equally (overrides perSales)
+  perClient     Int      @default(2)
+  model         String   @default("claude-haiku-5-5")
+  autopilot     Boolean  @default(false)
+  autopilotAt   String   @default("10:00") // IST, working days only
+  autopilotBy   String? // whose key / sender mailboxes the auto-pilot runs with
+  lastPilotDay  String? // YYYY-MM-DD it last ran
+  lastPilotNote String?
+  updatedById   String?
+  updatedAt     DateTime @updatedAt
+}

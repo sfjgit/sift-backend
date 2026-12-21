@@ -2,6 +2,8 @@ import dotenv from "dotenv";
 import app from "./server";
 import prisma from "./utils/prisma/client";
 import { startReconciler } from "./services/pipeline/reconciler.service";
+import { startAutoPilot } from "./controller/autoCampaign.controller";
+import { startPtplWorker } from "./services/ai/ptplWorker.service";
 
 dotenv.config();
 
@@ -17,6 +19,8 @@ async function startServer() {
         `🚀 CRM core service on http://localhost:${PORT}`
       );
       startReconciler();
+      startAutoPilot();
+      void startPtplWorker();
     });
   } catch (error) {
     console.error("❌ Failed to connect to DB:", error);
