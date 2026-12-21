@@ -51,6 +51,7 @@ async function applyLead(
     data.callPriorityAt = callPriority ? new Date() : null;
   }
   if (!Object.keys(data).length) return false;
+  data.workedAt = new Date();
 
   await tx.clientSpoc.update({ where: { id: spoc.id }, data });
   const name = [spoc.firstName, spoc.lastName].filter(Boolean).join(" ");

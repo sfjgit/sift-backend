@@ -980,6 +980,8 @@ export const addClientNote = async (req: Request, res: Response) => {
       data: { clientId: id, spocId: spocId ?? null, section: section ?? null, authorId: req.user.id, content },
       select: NOTE_SELECT,
     });
+    // a comment on a SPOC is work on it (CASPA bumped updated_at with s_comment)
+    if (spocId) await tx.clientSpoc.update({ where: { id: spocId }, data: { workedAt: new Date() }, select: { id: true } });
 
     await logClientActivity(tx, {
       clientId: id,

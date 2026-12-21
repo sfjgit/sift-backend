@@ -227,7 +227,7 @@ export const logCall = async (req: Request, res: Response) => {
     await tx.clientSpoc.update({
       where: { id: spoc.id },
       data: {
-        callStatus: body.status, callStatusAt: now, callStatusById: req.user.id, lastCallAt: now,
+        callStatus: body.status, callStatusAt: now, callStatusById: req.user.id, lastCallAt: now, workedAt: now,
         callConnected: CONNECTED.includes(body.status),
         ...(body.salesStatusId !== undefined && { salesStatusId: body.salesStatusId }),
       },

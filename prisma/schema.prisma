@@ -1046,6 +1046,11 @@ model ClientSpoc {
   callStatusBy   User?           @relation("SpocCallStatusBy", fields: [callStatusById], references: [id])
   lastCallAt     DateTime?
   callEvents     SpocCallEvent[]
+  /// When a person last worked this SPOC — CASPA's tbl_spoc_list.updated_at, which every edit, sales
+  /// status change, comment and call bumped. `updatedAt` cannot stand in: backfills and system jobs
+  /// touch it. Set by the SPOC edit, call log, connected mark, SPOC comment and lead stage change;
+  /// the SPOC Sales Review (C6) filters its dates on it.
+  workedAt       DateTime?
 
   campaignRecipients CampaignRecipient[]
   projectIds         String[]            @default([])
@@ -1084,6 +1089,7 @@ model ClientSpoc {
   @@index([businessUnitId, serviceLineId])
   @@index([serviceLineId])
   @@index([salesStatusId])
+  @@index([workedAt])
   @@index([validationBand])
   @@index([approvalStatus])
   @@index([dataFlag])

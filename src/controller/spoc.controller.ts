@@ -894,7 +894,11 @@ export const updateSpoc = async (req: Request, res: Response) => {
   const statusChanged = !!before && before.salesStatusId !== (body.salesStatusId ?? null);
 
   const updated = await prisma.$transaction(async (tx) => {
-    const s = await tx.clientSpoc.update({ where: { id }, data: { ...data, ...stamps }, select: SPOC_SELECT });
+    const s = await tx.clientSpoc.update({
+      where: { id },
+      data: { ...data, ...stamps, workedAt: new Date() }, // a person worked it (CASPA updated_at)
+      select: SPOC_SELECT,
+    });
 
     if (statusChanged) {
       await logClientActivity(tx, {
