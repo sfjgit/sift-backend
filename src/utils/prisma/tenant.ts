@@ -72,6 +72,8 @@ const TENANT_MODELS = new Set<string>([
   "CampaignApproval",
   "CampaignApprovalChain",
   "CampaignApprovalLine",
+  "SenderMailbox",
+  "Holiday",
 ]);
 
 // tenantId may be null = platform row every tenant reads (not writes)

@@ -277,18 +277,32 @@ export const submitApproval = async (req: Request, res: Response) => {
   const serviceLine = sl[0]?.code === "KAAS" ? "KaaS" : sl[0]?.code === "TAAS" ? "TaaS" : "CSR";
   const meta = ((campaign.audience as { caspa?: { category?: string } } | null)?.caspa ?? {}) as { category?: string };
 
-  const ch = await chainFor(req.user.tenantId, campaign.createdById, serviceLine);
-  const l1s = !ch.l1 ? "skipped" : ch.l1 === campaign.createdById ? "approved" : "pending";
+  const id = await createApproval(req.user.tenantId, campaignId, spocIds, serviceLine, meta.category ?? null, campaign.createdById, !!oneLevel);
+  res.status(201).json({ success: true, data: await approvalSummary(id) });
+};
+
+/** Open the 4-level approval for a campaign whose SPOCs are already fixed (Submit above, and Create & Assign / E4). */
+export async function createApproval(
+  tenantId: string,
+  campaignId: string,
+  spocIds: string[],
+  serviceLine: string,
+  category: string | null,
+  createdById: string,
+  oneLevel: boolean,
+) {
+  const ch = await chainFor(tenantId, createdById, serviceLine);
+  const l1s = !ch.l1 ? "skipped" : ch.l1 === createdById ? "approved" : "pending";
   const now = new Date();
   const a = await prisma.$transaction(async (tx) => {
     const a = await tx.campaignApproval.create({
       data: {
-        tenantId: req.user.tenantId,
+        tenantId,
         campaignId,
         serviceLine,
-        category: meta.category ?? null,
-        createdById: campaign.createdById,
-        oneLevel: !!oneLevel,
+        category,
+        createdById,
+        oneLevel,
         spocCount: spocIds.length,
         l1UserId: ch.l1,
         l1Status: l1s,
@@ -306,8 +320,8 @@ export const submitApproval = async (req: Request, res: Response) => {
     return a;
   });
   await advance(a.id);
-  res.status(201).json({ success: true, data: await approvalSummary(a.id) });
-};
+  return a.id;
+}
 
 async function approvalSummary(id: string) {
   const r = await prisma.campaignApproval.findUniqueOrThrow({ where: { id } });

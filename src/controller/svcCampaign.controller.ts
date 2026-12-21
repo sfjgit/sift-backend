@@ -62,8 +62,9 @@ export const svcAudience = async (req: Request, res: Response) => {
   if (!campaign) throw notFound("Campaign");
   if (!["SCHEDULED", "RUNNING", "DRAFT"].includes(campaign.status))
     throw ApiError(409, `Campaign is ${campaign.status}`, "NOT_SENDABLE");
-  const message = campaign.messages[0];
-  if (!message) throw ApiError(404, `This campaign has no ${stage} message`, "NO_MESSAGE");
+  // the campaign's own text for this stage; Create & Assign (E4) personalised campaigns have none —
+  // each recipient carries its mails (FRESH row: subject/body + stageContent for the follow-ups)
+  const message = campaign.messages[0] ?? null;
 
   const data = await runInTenant(campaign.tenantId, async () => {
     // ✅ under approval (E10): only the SPOCs every level approved — the list was fixed when it was submitted
@@ -113,17 +114,36 @@ export const svcAudience = async (req: Request, res: Response) => {
     });
 
     // materialise them as recipients once (unique on campaign+spoc), so a second pull is safe
+    // a follow-up row takes the FRESH row's sender and, when written up front (E4), its own text
+    const fresh =
+      stage === "FRESH" || !spocs.length
+        ? new Map<string, { senderEmail: string | null; stageContent: Prisma.JsonValue }>()
+        : new Map(
+            (
+              await prisma.campaignRecipient.findMany({
+                where: { campaignId: campaign.id, stage: "FRESH", spocId: { in: spocs.map((s) => s.id) } },
+                select: { spocId: true, senderEmail: true, stageContent: true },
+              })
+            ).map((r) => [r.spocId, r]),
+          );
     if (spocs.length)
       await prisma.campaignRecipient.createMany({
-        data: spocs.map((s) => ({
-          campaignId: campaign.id,
-          spocId: s.id,
-          clientId: s.clientId,
-          stage,
-          email: s.email,
-          phone: s.phone,
-          status: "PENDING" as const,
-        })),
+        data: spocs.map((s) => {
+          const f = fresh.get(s.id);
+          const own = (f?.stageContent as Record<string, { subject?: string | null; body?: string }> | null)?.[stage];
+          return {
+            campaignId: campaign.id,
+            spocId: s.id,
+            clientId: s.clientId,
+            stage,
+            email: s.email,
+            phone: s.phone,
+            status: "PENDING" as const,
+            senderEmail: f?.senderEmail ?? null,
+            subject: own?.subject ?? null,
+            body: own?.body ?? null,
+          };
+        }),
         skipDuplicates: true,
       });
 
@@ -134,6 +154,9 @@ export const svcAudience = async (req: Request, res: Response) => {
         id: true,
         email: true,
         phone: true,
+        senderEmail: true,
+        subject: true,
+        body: true,
         spoc: { select: { firstName: true, lastName: true, designation: true, client: { select: { name: true } } } },
       },
     });
@@ -143,7 +166,10 @@ export const svcAudience = async (req: Request, res: Response) => {
       .filter((c) => c.used < c.capacity)
       .sort((a, b) => b.capacity - b.used - (a.capacity - a.used))[0];
 
-    return recipients.map((r) => {
+    // a recipient with no text of its own and no campaign text for this stage has nothing to send
+    const sendable = recipients.filter((r) => r.body || message);
+    if (recipients.length && !sendable.length) throw ApiError(404, `This campaign has no ${stage} message`, "NO_MESSAGE");
+    return sendable.map((r) => {
       const who = {
         firstName: r.spoc.firstName,
         lastName: r.spoc.lastName,
@@ -152,8 +178,10 @@ export const svcAudience = async (req: Request, res: Response) => {
       return {
         recipientId: r.id,
         to: campaign.channel === "WHATSAPP" ? r.phone : r.email,
-        subject: message.subject ? merge(message.subject, who) : null,
-        body: merge(message.body, who),
+        // E4: the mailbox Create & Assign picked for this SPOC (null = n8n's default sender)
+        from: r.senderEmail,
+        subject: r.body ? r.subject : message?.subject ? merge(message.subject, who) : null,
+        body: r.body ? r.body : merge(message!.body, who),
         // WhatsApp template send: {{1}} name · {{2}} designation · {{3}} organisation (CASPA template_vars)
         ...(campaign.channel === "WHATSAPP" && campaign.waTemplate && {
           template: copy

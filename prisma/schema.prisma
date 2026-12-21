@@ -1043,7 +1043,7 @@ model ClientSpoc {
   callStatus     CallStatus?
   callStatusAt   DateTime?
   callStatusById String?
-  callStatusBy   User?           @relation("SpocCallStatusBy", fields: [callStatusById], references: [id])
+  callStatusBy   User?                  @relation("SpocCallStatusBy", fields: [callStatusById], references: [id])
   lastCallAt     DateTime?
   callEvents     SpocCallEvent[]
   approvalStates CampaignApprovalSpoc[]
@@ -2545,6 +2545,10 @@ model Campaign {
   skipAlreadyCampaigned Boolean @default(true)
 
   scheduledAt     DateTime?
+  /// CASPA campaign_date / campaign_time (IST): the day the spacing rules (E4) count on. Imported
+  /// campaigns carry them from tbl_campaign_log; Create & Assign sets both.
+  campaignDate    DateTime? @db.Date
+  campaignTime    String?
   dispatchedAt    DateTime?
   dispatchedCount Int       @default(0)
 
@@ -2561,6 +2565,7 @@ model Campaign {
 
   @@index([tenantId, status])
   @@index([tenantId, channel])
+  @@index([tenantId, campaignDate])
 }
 
 /// a campaign's text for one stage. A campaign holds up to six of these.
@@ -2586,6 +2591,14 @@ model CampaignTemplate {
   channel  CampaignChannel @default(EMAIL)
   isActive Boolean         @default(true)
 
+  // CASPA email_templates: which campaigns may pick it (blank = any)
+  serviceLine      String? // CSR / KaaS / TaaS
+  businessUnit     String? // CSR (= Enterprise) / B2B / B2G / B2I
+  category         String? // CASPA template code: CSR_1, TaaS02, Webinar …
+  designationGroup String?
+  priority         Int     @default(0)
+  legacyCaspaId    Int?
+
   createdById String
   createdBy   User   @relation("CampaignTemplateCreatedBy", fields: [createdById], references: [id])
 
@@ -2596,6 +2609,7 @@ model CampaignTemplate {
   updatedAt DateTime @updatedAt
 
   @@unique([tenantId, name])
+  @@unique([tenantId, legacyCaspaId])
   @@index([tenantId, isActive])
 }
 
@@ -2685,8 +2699,11 @@ model CampaignRecipient {
   providerMessageId String?
 
   /// what was actually sent at this stage (CASPA tbl_campaign_log fm_/fu1_..fu5_ sub/body; WhatsApp text)
-  subject String?
-  body    String?
+  subject      String?
+  body         String?
+  /// Create & Assign (E4): this SPOC's own follow-ups, written up front — { FU1: {subject, body}, … }.
+  /// Kept on the FRESH row; a follow-up row made later takes its text from here.
+  stageContent Json?
 
   queuedAt    DateTime?
   sentAt      DateTime?
@@ -3239,4 +3256,42 @@ model CampaignApprovalLine {
   salesLevel  Boolean @default(false)
 
   @@unique([tenantId, serviceLine])
+}
+
+/// CASPA tbl_domain_data: the mailboxes e-mail campaigns go out from, each allocated to one person for
+/// one BU + service line (+ generic / personalised). Create & Assign (E4) spreads a campaign over the
+/// creator's mailboxes. The mailbox PASSWORD never comes to sift — n8n holds the sending credentials.
+model SenderMailbox {
+  id              String    @id @default(uuid())
+  tenantId        String
+  email           String
+  domain          String
+  ownerId         String?
+  businessUnit    String? // CSR (= Enterprise) / B2G / B2I
+  serviceLine     String? // CSR / KaaS / TaaS
+  templateType    String? // generic / personal; blank = either
+  category        String?
+  health          String?
+  healthUpdatedAt DateTime?
+  purchasedAt     DateTime?
+  isActive        Boolean   @default(true)
+  addedById       String?
+  legacyCaspaId   Int?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([tenantId, ownerId])
+  @@index([tenantId, email])
+}
+
+/// Public holidays: no campaign is dated on one (Create & Assign, E4), like Saturdays and Sundays.
+model Holiday {
+  id        String   @id @default(uuid())
+  tenantId  String
+  date      DateTime @db.Date
+  name      String?
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, date])
 }

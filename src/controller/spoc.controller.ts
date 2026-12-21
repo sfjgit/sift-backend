@@ -243,7 +243,7 @@ const dataFlagWhere = (picked: ListSpocsQuery["dataFlag"]): Prisma.ClientSpocWhe
 // the list filters — shared by GET /spocs and GET /spocs/stats
 /** who is asking: the route's req, or the assistant with the user's spocs.read grant */
 export type Asker = { user: Request["user"]; scope?: Request["scope"] | true | null | undefined };
-const scopeOf = async (who: Asker) => (who.scope === true || who.scope == null ? {} : spocScopeWhere(who.user, who.scope));
+export const scopeOf = async (who: Asker) => (who.scope === true || who.scope == null ? {} : spocScopeWhere(who.user, who.scope));
 
 /** email / phone / linkedin / designation as the column they actually live in */
 const contactCol = (f: string) => (f === "linkedin" ? "linkedinUrl" : f);
