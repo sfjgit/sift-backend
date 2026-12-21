@@ -7,7 +7,7 @@ import { facetQuery, spocFacet } from "@/controller/spocFacet.controller";
 import { createIdList, idListBody, idListInfo } from "@/controller/spocIdList.controller";
 import { waMessages, waSummary, waSummaryQuery } from "@/controller/spocWhatsApp.controller";
 import { senderReport, senderReportList, senderReportListQuery, senderReportQuery } from "@/controller/senderReport.controller";
-import { mailStatus, mailStatusClients, mailStatusClientsQuery, mailStatusQuery } from "@/controller/mailStatus.controller";
+import { channelList, channelListQuery, linkedinList, linkedinListQuery, mailStatus, mailStatusClients, mailStatusClientsQuery, mailStatusQuery } from "@/controller/mailStatus.controller";
 import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
@@ -91,6 +91,8 @@ router.get("/wa-summary", read, validate.query(waSummaryQuery), waSummary);
 // CASPA campaign screen: Mail Status (contact stages) + Coverage (done / not done clients)
 router.get("/mail-status", read, validate.query(mailStatusQuery), mailStatus);
 router.get("/mail-status/clients", read, validate.query(mailStatusClientsQuery), mailStatusClients);
+router.get("/channels", read, validate.query(channelListQuery), channelList);
+router.get("/linkedin", read, validate.query(linkedinListQuery), linkedinList);
 // CASPA Sender Report: mails by sender domain / email, and the mails behind a number
 router.get("/sender-report", read, validate.query(senderReportQuery), senderReport);
 router.get("/sender-report/list", read, validate.query(senderReportListQuery), senderReportList);
