@@ -280,6 +280,16 @@ const contactChips = async (q: ListSpocsQuery): Promise<Prisma.ClientSpocWhereIn
     });
     out.push({ email: { in: dupes.map((d) => d.email).filter((e): e is string => !!e) } });
   }
+  if (q.duplicateMobile) {
+    // SL3: a number (its last 10 digits) on more than one active SPOC row, whoever is looking
+    const rows = await prisma.$queryRaw<{ id: string }[]>`
+      WITH m AS (
+        SELECT id, right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) AS n FROM "ClientSpoc"
+        WHERE "isActive" AND length(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g')) >= 10
+      )
+      SELECT id FROM m WHERE n IN (SELECT n FROM m GROUP BY n HAVING count(*) > 1)`;
+    out.push({ id: { in: rows.map((r) => r.id) } });
+  }
   return out;
 };
 

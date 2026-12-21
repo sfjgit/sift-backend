@@ -103,6 +103,10 @@ interface SpocOnePass {
   both: number;
   any_gap: number;
   unique_emails: number;
+  unique_mobiles: number;
+  dup_mobs: number;
+  dup_mob_rows: number;
+  blank_mobs: number;
   clients_covered: number;
   dup_addrs: number;
   dup_rows: number;
@@ -200,6 +204,12 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
     ), dup AS (
       SELECT lower(btrim(email)) AS e, COUNT(*) AS n FROM scoped
       WHERE email IS NOT NULL AND email <> '' GROUP BY 1 HAVING COUNT(*) > 1
+    ), mob AS (
+      -- SL3, CASPA getMobileStats: a number = its last 10 digits after cleaning
+      SELECT right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) AS m FROM scoped
+      WHERE length(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g')) >= 10
+    ), dupmob AS (
+      SELECT m, COUNT(*) AS n FROM mob GROUP BY 1 HAVING COUNT(*) > 1
     )
     SELECT
       (SELECT COUNT(*) FROM scoped)::int AS total,
@@ -209,6 +219,10 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
       (SELECT COUNT(*) FROM scoped WHERE email IS NOT NULL AND email <> '' AND phone IS NOT NULL AND phone <> '')::int AS both,
       (SELECT COUNT(*) FROM scoped WHERE email IS NULL OR email = '' OR phone IS NULL OR phone = '' OR "linkedinUrl" IS NULL OR "linkedinUrl" = '')::int AS any_gap,
       (SELECT COUNT(DISTINCT email) FROM scoped WHERE email IS NOT NULL AND email <> '')::int AS unique_emails,
+      (SELECT COUNT(DISTINCT m) FROM mob)::int AS unique_mobiles,
+      (SELECT COUNT(*) FROM dupmob)::int AS dup_mobs,
+      (SELECT COALESCE(SUM(n), 0) FROM dupmob)::int AS dup_mob_rows,
+      (SELECT COUNT(*) FROM scoped WHERE phone IS NULL OR btrim(phone) = '')::int AS blank_mobs,
       (SELECT COUNT(DISTINCT "clientId") FROM scoped)::int AS clients_covered,
       (SELECT COUNT(*) FROM dup)::int AS dup_addrs,
       (SELECT COALESCE(SUM(n), 0) FROM dup)::int AS dup_rows,
@@ -229,7 +243,7 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
   return (
     rows[0] ?? {
       total: 0, with_email: 0, with_phone: 0, with_li: 0, both: 0, any_gap: 0,
-      unique_emails: 0, clients_covered: 0, dup_addrs: 0, dup_rows: 0,
+      unique_emails: 0, unique_mobiles: 0, dup_mobs: 0, dup_mob_rows: 0, blank_mobs: 0, clients_covered: 0, dup_addrs: 0, dup_rows: 0,
       pre_mql: 0, mql: 0, sql_: 0, call_priority: 0, worked: 0, wa_sent: 0,
     }
   );
@@ -375,6 +389,11 @@ export const getCoverage = async (req: Request, res: Response) => {
         // addresses used by more than one person, and how many SPOC rows that is between them
         duplicateEmails: stats.dup_addrs,
         duplicateRows: stats.dup_rows,
+        // SL3 — CASPA's Unique mobiles card: distinct numbers, repeated numbers, rows on them, blanks
+        uniqueMobiles: stats.unique_mobiles,
+        duplicateMobiles: stats.dup_mobs,
+        duplicateMobileRows: stats.dup_mob_rows,
+        blankMobiles: stats.blank_mobs,
         perClient: clientsWithSpoc ? Number((stats.total / clientsWithSpoc).toFixed(1)) : 0,
         clientsCovered: stats.clients_covered,
       },

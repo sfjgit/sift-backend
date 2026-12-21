@@ -530,6 +530,11 @@ export const listSpocsQuery = z.object({
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
+  // SL3: people sharing a mobile number (last 10 digits) with another SPOC row
+  duplicateMobile: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
   isActive: z
     .enum(["true", "false"])
     .transform((v) => v === "true")
