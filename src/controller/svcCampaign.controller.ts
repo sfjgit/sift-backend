@@ -47,6 +47,7 @@ export const svcAudience = async (req: Request, res: Response) => {
     select: {
       id: true, tenantId: true, channel: true, status: true, audience: true,
       createdById: true, skipAlreadyCampaigned: true,
+      approval: { select: { id: true } },
       messages: { where: { stage }, select: { subject: true, body: true } },
       // WhatsApp: the approved template; the provider needs its approved NAME + variables, not text
       waProgramme: { select: { imageUrl: true } },
@@ -65,9 +66,19 @@ export const svcAudience = async (req: Request, res: Response) => {
   if (!message) throw ApiError(404, `This campaign has no ${stage} message`, "NO_MESSAGE");
 
   const data = await runInTenant(campaign.tenantId, async () => {
+    // ✅ under approval (E10): only the SPOCs every level approved — the list was fixed when it was submitted
+    const approved = campaign.approval
+      ? (
+          await prisma.campaignApprovalSpoc.findMany({
+            where: { approvalId: campaign.approval.id, status: "approved" },
+            select: { spocId: true },
+          })
+        ).map((x) => x.spocId)
+      : null;
+
     // CASPA's duplicate guard: skip anyone this campaign's creator has already written to
     let alreadyDone: string[] = [];
-    if (campaign.skipAlreadyCampaigned) {
+    if (campaign.skipAlreadyCampaigned && !approved) {
       const prior = await prisma.campaignRecipient.findMany({
         where: {
           campaign: { createdById: campaign.createdById, id: { not: campaign.id } },
@@ -82,10 +93,12 @@ export const svcAudience = async (req: Request, res: Response) => {
 
     const spocs = await prisma.clientSpoc.findMany({
       where: {
-        AND: [
-          audienceWhere(campaign.audience as Record<string, unknown>, campaign.channel),
-          ...(alreadyDone.length ? [{ id: { notIn: alreadyDone } }] : []),
-        ],
+        AND: approved
+          ? [{ id: { in: approved } }]
+          : [
+              audienceWhere(campaign.audience as Record<string, unknown>, campaign.channel),
+              ...(alreadyDone.length ? [{ id: { notIn: alreadyDone } }] : []),
+            ],
       },
       select: {
         id: true,
@@ -116,7 +129,7 @@ export const svcAudience = async (req: Request, res: Response) => {
 
     // only hand n8n the ones not already sent
     const recipients = await prisma.campaignRecipient.findMany({
-      where: { campaignId: campaign.id, stage, status: "PENDING" },
+      where: { campaignId: campaign.id, stage, status: "PENDING", ...(approved && { spocId: { in: approved } }) },
       select: {
         id: true,
         email: true,

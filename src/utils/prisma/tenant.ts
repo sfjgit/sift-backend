@@ -69,6 +69,9 @@ const TENANT_MODELS = new Set<string>([
   "Handover",
   // what "Delete old" removed from the saved personalised templates (plain tenantId, no FK)
   "PersonalTemplateBackup",
+  "CampaignApproval",
+  "CampaignApprovalChain",
+  "CampaignApprovalLine",
 ]);
 
 // tenantId may be null = platform row every tenant reads (not writes)
@@ -77,6 +80,7 @@ const SHARED_READ_MODELS = new Set<string>(["SystemAlert"]);
 // children: the tenant is their parent's
 const byClient = (t: string) => ({ client: { tenantId: t } });
 const byUser = (t: string) => ({ user: { tenantId: t } });
+const byApproval = (t: string) => ({ approval: { tenantId: t } });
 const VIA_PARENT: Record<string, (t: string) => object> = {
   RolePermission: (t) => ({ role: { tenantId: t } }),
   UserBusinessUnit: byUser,
@@ -100,6 +104,8 @@ const VIA_PARENT: Record<string, (t: string) => object> = {
   ClientCsrProgramLocation: (t: string) => ({ program: { client: { tenantId: t } } }),
   OutreachPack: byClient,
   PersonalTemplate: byClient,
+  CampaignApprovalSpoc: byApproval,
+  CampaignApprovalDecision: byApproval,
   OutreachMessage: (t) => ({ pack: { client: { tenantId: t } } }),
   ClientSpocAssignment: (t) => ({ spoc: { tenantId: t } }),
   StepRunEvent: (t) => ({ run: { tenantId: t } }),

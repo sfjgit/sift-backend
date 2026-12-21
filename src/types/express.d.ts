@@ -13,6 +13,8 @@ export interface AuthUser {
   isSuperAdmin: boolean;
   departmentId: string | null;
   tenantId: string;
+  /** CASPA tbl_userdetails.user_type — page defaults only, never access */
+  caspaUserType?: number | null;
 }
 
 export interface AuthService {

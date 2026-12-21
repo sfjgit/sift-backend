@@ -28,6 +28,7 @@ export const AUTH_USER_SELECT = {
   departmentId: true,
   tenantId: true,
   isActive: true,
+  caspaUserType: true, // CASPA per-type page defaults only (e.g. the Approvals segment tabs), never access
   tenant: { select: { status: true } },
 } as const satisfies Prisma.UserSelect;
 

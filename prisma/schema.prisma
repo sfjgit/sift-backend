@@ -1046,6 +1046,7 @@ model ClientSpoc {
   callStatusBy   User?           @relation("SpocCallStatusBy", fields: [callStatusById], references: [id])
   lastCallAt     DateTime?
   callEvents     SpocCallEvent[]
+  approvalStates CampaignApprovalSpoc[]
   /// When a person last worked this SPOC — CASPA's tbl_spoc_list.updated_at, which every edit, sales
   /// status change, comment and call bumped. `updatedAt` cannot stand in: backfills and system jobs
   /// touch it. Set by the SPOC edit, call log, connected mark, SPOC comment and lead stage change;
@@ -2553,6 +2554,7 @@ model Campaign {
   /// one message per stage: Fresh + FU1..FU5, written together at creation
   messages   CampaignMessage[]
   recipients CampaignRecipient[]
+  approval   CampaignApproval?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3132,4 +3134,109 @@ model CalendlyBooking {
 
   @@unique([tenantId, legacyCaspaId])
   @@index([phoneLast10])
+}
+
+// ── CASPA ✅ Campaign Approvals (tbl_campaign_approval + tbl_campaign_log.approval_status / remarks, E10) ────────────
+/// One per e-mail campaign under approval. Four levels, as CASPA since 7 Dec 2026:
+///   L1 the creator's level-1 approver (CampaignApprovalChain; none → skipped)
+///   L2 the sales people of each SPOC's client, each deciding only their own clients' SPOCs (service lines with
+///      salesLevel on; SPOCs with no sales person, or whose sales person is the creator / L1, skip it)
+///   L3 the service line's approver (CampaignApprovalLine; none → skipped)
+///   L4 the creator's final approver (CampaignApprovalChain; never skipped)
+/// Level status: waiting | pending | approved | rejected | skipped. A level whose approver is the creator, or is
+/// deactivated (L1 / L3), passes by itself. n8n is handed only the SPOCs whose state is approved.
+model CampaignApproval {
+  id          String   @id @default(uuid())
+  tenantId    String
+  campaignId  String   @unique
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  serviceLine String   @default("CSR") // CSR | KaaS | TaaS
+  category    String?
+  createdById String
+  submittedAt DateTime @default(now())
+  /// Auto-Campaign (F4): level 1 (the developer) is the only level
+  oneLevel    Boolean  @default(false)
+  status      String   @default("pending") // pending | approved | rejected
+  spocCount   Int      @default(0)
+
+  l1UserId String?
+  l1Status String    @default("")
+  l1At     DateTime?
+  l1Note   String?
+  l2Status String    @default("")
+  l2At     DateTime?
+  l3UserId String?
+  l3Status String    @default("")
+  l3At     DateTime?
+  l3Note   String?
+  l4UserId String?
+  l4Status String    @default("")
+  l4At     DateTime?
+  l4Note   String?
+
+  /// decided in CASPA (imported history): shown, never acted on here
+  legacyCaspaId Int?    @unique
+  imported      Boolean @default(false)
+
+  spocs     CampaignApprovalSpoc[]
+  decisions CampaignApprovalDecision[]
+  updatedAt DateTime                   @updatedAt
+
+  @@index([tenantId, status])
+}
+
+/// one SPOC of a campaign under approval: pending_approval1..4 | approved | rejected (CASPA approval_status per mail row)
+model CampaignApprovalSpoc {
+  id         String           @id @default(uuid())
+  approvalId String
+  approval   CampaignApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  spocId     String
+  spoc       ClientSpoc       @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  status     String
+  updatedAt  DateTime         @updatedAt
+
+  @@unique([approvalId, spocId])
+  @@index([approvalId, status])
+  @@index([spocId])
+}
+
+/// one decision with its required comment, over the SPOCs it covered (CASPA's "[L2 APPROVED | name (#id) | date] text"
+/// lines in tbl_campaign_log.remarks)
+model CampaignApprovalDecision {
+  id         String           @id @default(uuid())
+  approvalId String
+  approval   CampaignApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  level      Int
+  action     String // approved | rejected | restored
+  userId     String?
+  userName   String
+  comment    String
+  spocIds    String[]
+  at         DateTime         @default(now())
+
+  @@index([approvalId])
+  @@index([userId])
+}
+
+/// who approves whose campaigns (CASPA $CAMP_APPROVAL_CHAINS): creatorId null = everyone not listed
+model CampaignApprovalChain {
+  id        String  @id @default(uuid())
+  tenantId  String
+  creatorId String?
+  l1UserId  String?
+  l4UserId  String
+
+  @@unique([tenantId, creatorId])
+}
+
+/// per service line: its level-3 approver and whether its campaigns have the sales-person level
+/// (CASPA $CAMP_APPROVAL_L3_BY_SL, $CAMP_APPROVAL_SALES_LEVEL_SL)
+model CampaignApprovalLine {
+  id          String  @id @default(uuid())
+  tenantId    String
+  serviceLine String
+  l3UserId    String?
+  salesLevel  Boolean @default(false)
+
+  @@unique([tenantId, serviceLine])
 }
