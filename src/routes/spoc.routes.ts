@@ -7,6 +7,7 @@ import { facetQuery, spocFacet } from "@/controller/spocFacet.controller";
 import { createIdList, idListBody, idListInfo } from "@/controller/spocIdList.controller";
 import { waMessages, waSummary, waSummaryQuery } from "@/controller/spocWhatsApp.controller";
 import { senderReport, senderReportList, senderReportListQuery, senderReportQuery } from "@/controller/senderReport.controller";
+import { waCounts, waCountsQuery, waList, waListQuery } from "@/controller/waStatus.controller";
 import { channelList, channelListQuery, linkedinList, linkedinListQuery, mailStatus, mailStatusClients, mailStatusClientsQuery, mailStatusQuery } from "@/controller/mailStatus.controller";
 import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
@@ -92,6 +93,9 @@ router.get("/wa-summary", read, validate.query(waSummaryQuery), waSummary);
 router.get("/mail-status", read, validate.query(mailStatusQuery), mailStatus);
 router.get("/mail-status/clients", read, validate.query(mailStatusClientsQuery), mailStatusClients);
 router.get("/channels", read, validate.query(channelListQuery), channelList);
+// G1 WhatsApp Status (CASPA wa_camp_counts / wa_camp_list)
+router.get("/wa-camp/counts", read, validate.query(waCountsQuery), waCounts);
+router.get("/wa-camp/list", read, validate.query(waListQuery), waList);
 router.get("/linkedin", read, validate.query(linkedinListQuery), linkedinList);
 // CASPA Sender Report: mails by sender domain / email, and the mails behind a number
 router.get("/sender-report", read, validate.query(senderReportQuery), senderReport);
