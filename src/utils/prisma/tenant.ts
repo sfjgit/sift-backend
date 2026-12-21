@@ -67,6 +67,8 @@ const TENANT_MODELS = new Set<string>([
   "ClientCompany",
   // a transfer of one person's work to another (28 Nov 2026)
   "Handover",
+  // what "Delete old" removed from the saved personalised templates (plain tenantId, no FK)
+  "PersonalTemplateBackup",
 ]);
 
 // tenantId may be null = platform row every tenant reads (not writes)
@@ -97,6 +99,7 @@ const VIA_PARENT: Record<string, (t: string) => object> = {
   ClientCsrProgramSector: (t: string) => ({ program: { client: { tenantId: t } } }),
   ClientCsrProgramLocation: (t: string) => ({ program: { client: { tenantId: t } } }),
   OutreachPack: byClient,
+  PersonalTemplate: byClient,
   OutreachMessage: (t) => ({ pack: { client: { tenantId: t } } }),
   ClientSpocAssignment: (t) => ({ spoc: { tenantId: t } }),
   StepRunEvent: (t) => ({ run: { tenantId: t } }),

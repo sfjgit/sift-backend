@@ -5,6 +5,10 @@
 
 import { campaignHistory, campaignHistoryQuery } from "@/controller/campaignHistory.controller";
 import { Router } from "express";
+import {
+  backupPersonalTemplates, clearPersonalTemplates, deletePersonalTemplates, getPersonalTemplate,
+  listPersonalTemplates, personalTemplateIdsBody, personalTemplatePurgeBody, personalTemplateQuery, purgePersonalTemplates,
+} from "@/controller/personalTemplate.controller";
 import { campaignContent, campaignDetail } from "@/controller/campaignDetail.controller";
 import { z } from "zod";
 import { authenticateUser } from "@/middleware/auth";
@@ -33,6 +37,14 @@ const idParams = z.object({ id: z.string().uuid() });
 router.get("/templates", authorize("outreach.read"), listTemplates);
 router.post("/templates", authorize("outreach.manage"), validate.body(templateBody), createTemplate);
 router.patch("/templates/:id", authorize("outreach.manage"), validate.request({ params: idParams, body: templateBody }), updateTemplate);
+
+// CASPA Templates tab — saved personalised mails per SPOC (yours; all for admins). Before /:id.
+router.get("/saved-templates", authorize("spocs.read"), validate.query(personalTemplateQuery), listPersonalTemplates);
+router.get("/saved-templates/backup", authorize("spocs.read"), backupPersonalTemplates);
+router.post("/saved-templates/delete", authorize("spocs.read"), validate.body(personalTemplateIdsBody), deletePersonalTemplates);
+router.post("/saved-templates/clear", authorize("spocs.read"), clearPersonalTemplates);
+router.post("/saved-templates/purge", authorize("spocs.read"), validate.body(personalTemplatePurgeBody), purgePersonalTemplates);
+router.get("/saved-templates/:id", authorize("spocs.read"), validate.params(idParams), getPersonalTemplate);
 
 // CASPA 📜 Campaign History (own campaigns unless outreach.read; counted over your SPOCs)
 router.get("/history", authorize("spocs.read"), validate.query(campaignHistoryQuery), campaignHistory);

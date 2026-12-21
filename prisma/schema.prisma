@@ -601,6 +601,7 @@ model User {
   spocReleasesOwned        SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
   spocReleasesDecided      SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
   campaignTemplatesCreated CampaignTemplate[]   @relation("CampaignTemplateCreatedBy")
+  personalTemplatesCreated PersonalTemplate[]   @relation("PersonalTemplateCreatedBy")
 
   @@unique([tenantId, employeeId])
   @@unique([tenantId, legacyCaspaId])
@@ -790,6 +791,7 @@ model Client {
   corporateFinancials ClientCorporateFinancial[]
   csrPrograms         ClientCsrProgram[]
   outreachPacks       OutreachPack[]
+  personalTemplates   PersonalTemplate[]
   stepRuns            StepRun[]
   preMqlEntries       PreMqlEntry[]
   assignments         ClientAssignment[]
@@ -844,7 +846,7 @@ model ClientAssignment {
   assignedBy   User   @relation("ClientAssignedBy", fields: [assignedById], references: [id])
 
   note       String?
-  assignedAt DateTime  @default(now())
+  assignedAt DateTime             @default(now())
   endedAt    DateTime?
   /// CASPA: SALES = "Assigned Sales" (tbl_csr.assign_sales / assign_csr); DEVELOPER = assign_to (usertype 35,
   /// finds the SPOCs). Both give access to the client; only SALES shows as Assigned Sales.
@@ -1059,12 +1061,13 @@ model ClientSpoc {
   addedById String
   addedBy   User   @relation("SpocAddedBy", fields: [addedById], references: [id])
 
-  assignments   ClientSpocAssignment[]
-  activities    ClientActivity[]
-  preMqlEntries PreMqlEntry[]
-  contacts      PersonContact[]
-  outreachPacks OutreachPack[]
-  stepRuns      StepRun[]              @relation("StepRunSpoc")
+  assignments       ClientSpocAssignment[]
+  activities        ClientActivity[]
+  preMqlEntries     PreMqlEntry[]
+  contacts          PersonContact[]
+  outreachPacks     OutreachPack[]
+  personalTemplates PersonalTemplate[]
+  stepRuns          StepRun[]              @relation("StepRunSpoc")
 
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
@@ -2346,17 +2349,17 @@ model ClientCsr {
   authorisedCategory String? // CASPA "Authorised Category" (authorised_capital band, as text)
   itExpenses         String? // CASPA "IT Expenses"
   // CASPA tbl_csr client attributes behind the workspace filter pop-up (f_region … f_d_sub_sector)
-  region            String? // South / West / North / East / Central / Northeast
-  technologyType    String? // csv: "Cloud", "AI", "Cloud,AI"
-  internshipType    String? // "Apprenticeship"
-  implementingState String? // csv of states, or "PAN India"
-  sector            String? // csv: "Education, Differently Abled, Livelihood"
-  subSector         String?
+  region             String? // South / West / North / East / Central / Northeast
+  technologyType     String? // csv: "Cloud", "AI", "Cloud,AI"
+  internshipType     String? // "Apprenticeship"
+  implementingState  String? // csv of states, or "PAN India"
+  sector             String? // csv: "Education, Differently Abled, Livelihood"
+  subSector          String?
   skillingPrograms   Json? // CASPA skilling_programs: [{program, fy, locations, budget, beneficiaries, …}]
   placementPrograms  Json? // CASPA placement_execution, same shape
-  updatedById       String?
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  updatedById        String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   @@index([csrRoleId])
   @@index([csrEligible])
@@ -2523,13 +2526,13 @@ model Campaign {
 
   /// the template it was built from. The text is COPIED into messages below, so editing
   /// the template later never rewrites what a campaign already sent.
-  templateId String?
-  template   CampaignTemplate? @relation(fields: [templateId], references: [id])
+  templateId    String?
+  template      CampaignTemplate? @relation(fields: [templateId], references: [id])
   /// WhatsApp: the approved programme + template it sends (CASPA wa_send_requests.programme_id)
   waProgrammeId String?
-  waProgramme   WaProgramme? @relation(fields: [waProgrammeId], references: [id])
+  waProgramme   WaProgramme?      @relation(fields: [waProgrammeId], references: [id])
   waTemplateId  String?
-  waTemplate    WaTemplate?  @relation(fields: [waTemplateId], references: [id])
+  waTemplate    WaTemplate?       @relation(fields: [waTemplateId], references: [id])
 
   /// skip anyone this campaign's creator has already campaigned (CASPA's duplicate guard)
   skipAlreadyCampaigned Boolean @default(true)
@@ -2586,6 +2589,56 @@ model CampaignTemplate {
 
   @@unique([tenantId, name])
   @@index([tenantId, isActive])
+}
+
+/// CASPA tbl_spoc_ptpl_store (the Campaigns "Templates" tab): the personalised mails written for one SPOC —
+/// First Contact + follow-ups — kept so the same SPOC is never written (and paid for) twice.
+/// One live row per SPOC + category: writing it again replaces the text.
+model PersonalTemplate {
+  id       String     @id @default(uuid())
+  spocId   String
+  spoc     ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  clientId String
+  client   Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  /// service line the mails were written for: CSR | KaaS | TaaS
+  category     String
+  model        String?
+  /// the writer's angle / priority note
+  angle        String?
+  /// "check before sending" warnings
+  flags        String[]
+  /// written by Auto-Campaign (CASPA flag "Auto-Campaign")
+  auto         Boolean  @default(false)
+  /// [{ stage: FRESH|FU1..FU5, subject, body }]
+  stages       Json
+  /// stages[FRESH].subject — how a campaign mail is matched back to this template ("assigned")
+  firstSubject String?
+  costUsd      Decimal  @default(0) @db.Decimal(10, 4)
+
+  createdById String?
+  createdBy   User?   @relation("PersonalTemplateCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  legacyCaspaId Int?     @unique // tbl_spoc_ptpl_store.id
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([spocId, category])
+  @@index([updatedAt])
+  @@index([createdById])
+  @@index([clientId])
+}
+
+/// what "Delete old" removed — CASPA copies to tbl_spoc_ptpl_store_bak_* before deleting
+model PersonalTemplateBackup {
+  id           String   @id @default(uuid())
+  tenantId     String
+  templateId   String
+  data         Json
+  backedUpAt   DateTime @default(now())
+  backedUpById String?
+
+  @@index([tenantId, backedUpAt])
 }
 
 model CampaignTemplateMessage {
