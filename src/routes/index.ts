@@ -43,6 +43,7 @@ import campaignRoutes from "./campaign.routes";
 import weeklyReviewRoutes from "./weeklyReview.routes";
 import deliveryTrackingRoutes from "./deliveryTracking.routes";
 import callPriorityRoutes from "./callPriority.routes";
+import spocActivityDashboardRoutes from "./spocActivityDashboard.routes";
 import leadsRoutes from "./leads.routes";
 import repliesRoutes from "./replies.routes";
 import whatsappRoutes from "./whatsapp.routes";
@@ -95,6 +96,7 @@ router.use("/weekly-review", weeklyReviewRoutes);
 // delivery / recruitment tracking (CASPA delivery_tracking_report.php)
 router.use("/delivery-tracking", deliveryTrackingRoutes);
 router.use("/call-priority", callPriorityRoutes);
+router.use("/spoc-activity", spocActivityDashboardRoutes);
 router.use("/leads", leadsRoutes);
 router.use("/replies", repliesRoutes);
 router.use("/whatsapp", whatsappRoutes);
