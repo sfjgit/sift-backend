@@ -3295,3 +3295,14 @@ model Holiday {
 
   @@unique([tenantId, date])
 }
+
+/// F1 — a person's own Claude key (CASPA tbl_spoc_ptpl_keys): their personalised-mail generation uses it
+/// before the shared server key. Sealed with src/utils/secretBox.ts; only a masked form is ever sent back.
+model UserAiKey {
+  userId    String   @id
+  tenantId  String
+  keySealed String
+  masked    String
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+}
