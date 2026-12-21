@@ -275,7 +275,9 @@ export const submitApproval = async (req: Request, res: Response) => {
   const sl = await prisma.$queryRaw<{ code: string | null; n: bigint }[]>`
     SELECT l.code, count(*) n FROM "ClientSpoc" s LEFT JOIN "ServiceLine" l ON l.id = s."serviceLineId"
     WHERE s.id = ANY(${spocIds}) GROUP BY 1 ORDER BY 2 DESC LIMIT 1`;
-  const serviceLine = sl[0]?.code === "KAAS" ? "KaaS" : sl[0]?.code === "TAAS" ? "TaaS" : "CSR";
+  // OEM is KaaS family (user, 21 Dec 2026), so it goes to the KaaS approval line
+  const code = sl[0]?.code;
+  const serviceLine = code === "KAAS" || code === "OEM" ? "KaaS" : code === "TAAS" ? "TaaS" : "CSR";
   const meta = ((campaign.audience as { caspa?: { category?: string } } | null)?.caspa ?? {}) as { category?: string };
 
   const id = await createApproval(req.user.tenantId, campaignId, spocIds, serviceLine, meta.category ?? null, campaign.createdById, !!oneLevel);

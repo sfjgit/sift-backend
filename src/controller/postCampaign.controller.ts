@@ -4,7 +4,7 @@
 // H1 — CASPA's 📈 Post Campaign (view_spoc_csr_dashboard.php ppLoad / ppRender, data from campaign_pre_post_dashboard.php
 // ?ajax=data, plus ?api=pp_spocs and ?api=pp_wa): pre / post analysis of the e-mail campaigns in a date range.
 //   GET /campaigns/post-analysis?from=YYYY-MM-DD&to=YYYY-MM-DD[&campaign=<id>]
-//   pre       who was targeted: campaigns, recipients (campaign × SPOC), unique SPOCs / clients, by business type,
+//   pre       who was targeted: campaigns, recipients (campaign × SPOC), unique SPOCs / clients, by business unit,
 //             state, CSR category, designation (top 12)
 //   post      what happened, each recipient once per outcome over the main mail and all follow-ups: sent, delivered,
 //             opened, clicked, replied, unsubscribed, bounced; meetings after the campaign; outcome mix (best result per
@@ -53,8 +53,9 @@ const top = (m: Map<string, number>, n = 12) => {
   return rest ? [...head, { label: "Others", value: rest }] : head;
 };
 const bump = (m: Map<string, number>, k: string) => m.set(k, (m.get(k) ?? 0) + 1);
-const typeOf = (c: { isCsr: boolean; isGovt: boolean; isInstitution: boolean }) =>
-  c.isCsr ? "Enterprise (CSR)" : c.isGovt ? "B2G" : c.isInstitution ? "B2I" : "Company";
+/** the client's business unit: B2B / B2I / B2G (customer type — never a service line) */
+const typeOf = (c: { businessUnit: { code: string | null; name: string } | null }) =>
+  c.businessUnit?.code ?? c.businessUnit?.name ?? "No BU";
 const label = (c: { name: string; campaignNo: string | null }) =>
   c.campaignNo && c.campaignNo !== c.name ? `${c.campaignNo} · ${c.name}` : c.name;
 const nm = (u: { firstName: string; lastName: string | null } | null | undefined) =>
@@ -107,7 +108,7 @@ export const postCampaign = async (req: Request, res: Response) => {
           callStatus: true,
           client: {
             select: {
-              id: true, name: true, isCsr: true, isGovt: true, isInstitution: true,
+              id: true, name: true, businessUnit: { select: { code: true, name: true } },
               csr: { select: { caspaCsrCategory: true, latestSpentRs: true, latestFy: true } },
             },
           },

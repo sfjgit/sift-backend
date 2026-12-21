@@ -104,7 +104,7 @@ async function senderPool(tenantId: string, ownerId: string, serviceLine: string
   const seen = new Set<string>();
   const list: Sender[] = [];
   for (const r of rows) {
-    if ((r.businessUnit ?? "").toUpperCase() !== "CSR") continue; // the Enterprise BU's mailboxes only
+    if (!["B2B", "CSR", "ENTERPRISE"].includes((r.businessUnit ?? "").toUpperCase())) continue; // the B2B BU's mailboxes only (CASPA called it CSR / Enterprise)
     if ((r.serviceLine ?? "").toUpperCase() !== serviceLine.toUpperCase()) continue;
     if (templateType && ![templateType, "both"].includes((r.templateType ?? "personal").toLowerCase())) continue;
     const e = r.email.trim().toLowerCase();
@@ -566,7 +566,7 @@ export const assignMeta = async (req: Request, res: Response) => {
         isActive: true,
         AND: [
           { OR: [{ serviceLine: null }, { serviceLine: "" }, { serviceLine: { equals: q.category, mode: "insensitive" } }] },
-          { OR: [{ businessUnit: null }, { businessUnit: "" }, { businessUnit: "CSR" }] },
+          { OR: [{ businessUnit: null }, { businessUnit: "" }, { businessUnit: "B2B" }] }, // BU = B2B (CASPA: CSR / Enterprise)
         ],
       },
       select: { id: true, name: true, serviceLine: true, category: true, designationGroup: true, _count: { select: { messages: true } } },
@@ -636,7 +636,7 @@ export const mailboxBody = z.object({
   email: z.string().trim().toLowerCase().email().max(200),
   domain: z.string().trim().toLowerCase().max(200).optional(),
   ownerId: z.string().uuid().nullable().optional(),
-  businessUnit: z.enum(["CSR", "B2G", "B2I"]).nullable().optional(),
+  businessUnit: z.enum(["B2B", "B2G", "B2I"]).nullable().optional(), // BU = customer type; CSR / KaaS / TaaS are service lines
   serviceLine: CATEGORY.nullable().optional(),
   templateType: z.enum(["generic", "personal", "both"]).nullable().optional(),
   isActive: z.boolean().optional(),
@@ -669,7 +669,7 @@ export const addMailbox = async (req: Request, res: Response) => {
       email: b.email,
       domain: b.domain || domainOf(b.email),
       ownerId: b.ownerId ?? null,
-      businessUnit: b.businessUnit ?? "CSR",
+      businessUnit: b.businessUnit ?? "B2B",
       serviceLine: b.serviceLine ?? null,
       templateType: b.templateType ?? null,
       isActive: b.isActive ?? true,

@@ -12,7 +12,7 @@ export const GUIDE_KNOWLEDGE = `
 - Two things are tracked separately, and they combine.
   - Business unit — what a client IS: B2B (companies), B2G (government: ministries, departments, PSUs, missions),
     B2I (institutions: universities, colleges).
-  - Service line — what we SELL them: KaaS, TaaS, CSR.
+  - Service line — what we SELL them: KaaS, TaaS, CSR, OEM (OEM is KaaS family; ESG is filed under CSR).
 - Clients and SPOCs both have a view switch next to the title with these two levels, so "B2G" and "B2G + CSR" are
   different views. Each view shows its own columns and filters; the rest fold under "From other views".
 - A client's service lines come from its active SPOCs automatically.

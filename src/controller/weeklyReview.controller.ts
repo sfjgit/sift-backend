@@ -5,7 +5,7 @@
 // business unit, per ISO week: what they DID this week and what they PLAN next week.
 //
 //   GET   /weekly-review?year=&week=            my reviews for a week (one per BU)
-//   PUT   /weekly-review                        save one BU's review for a week
+//   PUT   /weekly-review                        save one BU's (B2B: one service line's) review for a week
 //   GET   /weekly-review/team?year=&week=       my team's reviews + the roll-up (leads)
 //
 // CASPA's day-of-week edit gates are dropped; instead a PAST week is read-only (you cannot
@@ -46,6 +46,8 @@ const num = z.coerce.number().int().min(0).max(100000).default(0);
 const money = z.coerce.number().min(0).max(1e14).default(0);
 export const weeklyReviewBody = z.object({
   businessUnitId: z.string().uuid(),
+  /** B2B is reviewed per service line (CSR / KaaS / TaaS); B2I and B2G have none */
+  serviceLineId: z.string().uuid().nullable().optional(),
   year: z.coerce.number().int().min(2020).max(2100),
   month: z.coerce.number().int().min(1).max(12),
   week: z.coerce.number().int().min(1).max(6),
@@ -72,13 +74,14 @@ export const weeklyReviewBody = z.object({
 });
 
 const SELECT = {
-  id: true, userId: true, businessUnitId: true, year: true, month: true, week: true,
+  id: true, userId: true, businessUnitId: true, serviceLineId: true, year: true, month: true, week: true,
   virtualMeetings: true, inpersonMeetings: true, emailsPlanned: true, dataGrabbing: true,
   proposalSubmittedNo: true, proposalSubmittedRs: true, proposalClosedNo: true, proposalClosedRs: true,
   nextVirtualMeetings: true, nextInpersonMeetings: true, nextEmailsPlanned: true, nextDataGrabbing: true,
   nextProposalSubmitNo: true, nextProposalSubmitRs: true, nextProposalCloseNo: true, nextProposalCloseRs: true,
   serviceLineData: true, remarks: true, closingNotes: true, status: true, updatedAt: true,
   businessUnit: { select: { id: true, name: true, code: true } },
+  serviceLine: { select: { id: true, name: true, code: true } },
   user: { select: PERSON },
 } as const satisfies Prisma.WeeklyReviewSelect;
 
@@ -94,7 +97,7 @@ export const getMyWeek = async (req: Request, res: Response) => {
   const rows = await prisma.weeklyReview.findMany({
     where: { userId, year, month, week },
     select: SELECT,
-    orderBy: { businessUnit: { name: "asc" } },
+    orderBy: [{ businessUnit: { name: "asc" } }, { serviceLine: { name: "asc" } }],
   });
   res.json({ success: true, data: { year, month, week, readOnly: isPast(year, month, week), reviews: rows } });
 };
@@ -105,7 +108,8 @@ export const saveWeek = async (req: Request, res: Response) => {
   if (isPast(b.year, b.month, b.week))
     return res.status(409).json({ success: false, code: "WEEK_CLOSED", message: "That week is closed and cannot be edited." });
 
-  const { businessUnitId, year, month, week, serviceLineData, closingNotes, remarks, status, ...metrics } = b;
+  const { businessUnitId, serviceLineId: slId, year, month, week, serviceLineData, closingNotes, remarks, status, ...metrics } = b;
+  const serviceLineId = slId ?? null;
   const data = {
     ...metrics,
     remarks: remarks ?? null,
@@ -113,21 +117,13 @@ export const saveWeek = async (req: Request, res: Response) => {
     closingNotes: (closingNotes ?? undefined) as Prisma.InputJsonValue,
     status,
   };
-  const row = await prisma.weeklyReview.upsert({
-    where: {
-      tenantId_userId_year_month_week_businessUnitId: {
-        tenantId: req.user.tenantId,
-        userId: req.user.id,
-        year,
-        month,
-        week,
-        businessUnitId,
-      },
-    },
-    create: { tenantId: req.user.tenantId, userId: req.user.id, businessUnitId, year, month, week, ...data },
-    update: data,
-    select: SELECT,
-  });
+  // one row per person · week · BU · service line. A null service line cannot be named in a Prisma compound-unique
+  // lookup, so find it first, then update or create.
+  const key = { tenantId: req.user.tenantId, userId: req.user.id, year, month, week, businessUnitId, serviceLineId };
+  const found = await prisma.weeklyReview.findFirst({ where: key, select: { id: true } });
+  const row = found
+    ? await prisma.weeklyReview.update({ where: { id: found.id }, data, select: SELECT })
+    : await prisma.weeklyReview.create({ data: { ...key, ...data }, select: SELECT });
   res.json({ success: true, data: row });
 };
 
@@ -175,7 +171,7 @@ export const getTeamWeek = async (req: Request, res: Response) => {
   const rows = await prisma.weeklyReview.findMany({
     where: { tenantId: req.user.tenantId, ...(team ? { userId: { in: team } } : {}), year, month, week },
     select: SELECT,
-    orderBy: [{ user: { firstName: "asc" } }, { businessUnit: { name: "asc" } }],
+    orderBy: [{ user: { firstName: "asc" } }, { businessUnit: { name: "asc" } }, { serviceLine: { name: "asc" } }],
   });
 
   // the team total — the numbers a lead reads at a glance

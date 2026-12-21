@@ -439,6 +439,8 @@ model ServiceLine {
   clientSpocs ClientSpoc[]
   clients     ClientServiceLine[]
 
+  weeklyReviews WeeklyReview[]
+
   createdAt DateTime @default(now())
 
   @@unique([tenantId, name])
@@ -2864,6 +2866,10 @@ model WeeklyReview {
 
   businessUnitId String
   businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
+  /// the service line inside the BU: B2B is reviewed per service line (CSR / KaaS / TaaS, CASPA's review days);
+  /// B2I and B2G have none. BU = B2B/B2I/B2G (customer type), SL = what we sell — never mixed.
+  serviceLineId  String?
+  serviceLine    ServiceLine? @relation(fields: [serviceLineId], references: [id])
 
   /// the period this is for. CASPA keeps the review per MONTH and per WEEK-OF-MONTH (W1..W6),
   /// not per ISO week — so month (1..12) is part of the key and `week` is the week within it.
@@ -2902,7 +2908,7 @@ model WeeklyReview {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([tenantId, userId, year, month, week, businessUnitId])
+  @@unique([tenantId, userId, year, month, week, businessUnitId, serviceLineId])
   @@index([tenantId, year, month, week])
   @@index([userId, year, month, week])
   @@index([businessUnitId, year, month, week])

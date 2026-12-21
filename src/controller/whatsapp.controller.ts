@@ -22,8 +22,8 @@ export const mobile10 = (raw: string | null | undefined) => {
   return /^[6-9]\d{9}$/.test(ten) ? ten : "";
 };
 
-// sift holds the enterprise (CSR) list; ALL-list messages are offered everywhere
-const LISTS = ["CSR", "ALL"];
+// the B2B list's messages (CASPA called B2B "CSR" / Enterprise) and the ALL-list ones
+const LISTS = ["B2B", "ALL"]; // WaProgramme.recordType = the BU it is for (CASPA called B2B "CSR" / Enterprise)
 
 /** the template a programme sends: the default approved one, else the highest priority */
 const pickTemplate = <T extends { isDefault: boolean; priority: number }>(ts: T[]) =>
