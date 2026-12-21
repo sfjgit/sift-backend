@@ -56,6 +56,8 @@ const offered = async (tenantId: string) => {
     })
     .filter((p) => p.template && p.room > 0); // "approved, with room left"
 };
+/** the approved messages with room left — also what WA Create Campaign (G2) schedules */
+export const offeredWaMessages = offered;
 
 export const listWaMessages = async (req: Request, res: Response) => {
   res.json({ success: true, data: await offered(req.user.tenantId) });

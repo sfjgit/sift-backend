@@ -1040,18 +1040,19 @@ model ClientSpoc {
   // latest call outcome — denormalised from SpocCallEvent so the roster can
   // filter/sort without a join (CASPA kept this as tbl_spoc_list.call_status
   // alongside the s_call_history JSON blob; the blob is now SpocCallEvent)
-  callStatus     CallStatus?
-  callStatusAt   DateTime?
-  callStatusById String?
-  callStatusBy   User?                  @relation("SpocCallStatusBy", fields: [callStatusById], references: [id])
-  lastCallAt     DateTime?
-  callEvents     SpocCallEvent[]
-  approvalStates CampaignApprovalSpoc[]
+  callStatus       CallStatus?
+  callStatusAt     DateTime?
+  callStatusById   String?
+  callStatusBy     User?                    @relation("SpocCallStatusBy", fields: [callStatusById], references: [id])
+  lastCallAt       DateTime?
+  callEvents       SpocCallEvent[]
+  approvalStates   CampaignApprovalSpoc[]
+  waApprovalStates WaCampaignApprovalSpoc[]
   /// When a person last worked this SPOC — CASPA's tbl_spoc_list.updated_at, which every edit, sales
   /// status change, comment and call bumped. `updatedAt` cannot stand in: backfills and system jobs
   /// touch it. Set by the SPOC edit, call log, connected mark, SPOC comment and lead stage change;
   /// the SPOC Sales Review (C6) filters its dates on it.
-  workedAt       DateTime?
+  workedAt         DateTime?
 
   campaignRecipients CampaignRecipient[]
   projectIds         String[]            @default([])
@@ -2559,6 +2560,8 @@ model Campaign {
   messages   CampaignMessage[]
   recipients CampaignRecipient[]
   approval   CampaignApproval?
+  /// WhatsApp campaigns scheduled from the hub (G2): their own 2-level approval (CASPA wa_campaign_approval)
+  waApproval WaCampaignApproval?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3248,6 +3251,56 @@ model CampaignApprovalChain {
 
 /// per service line: its level-3 approver and whether its campaigns have the sales-person level
 /// (CASPA $CAMP_APPROVAL_L3_BY_SL, $CAMP_APPROVAL_SALES_LEVEL_SL)
+/// CASPA wa_campaign_approval (26 Nov 2026): a WhatsApp campaign scheduled (>= 2 days ahead) from the 📣 hub waits for
+/// two levels — the creator's e-mail chain L1, then its final approver (CampaignApprovalChain.l1UserId / l4UserId). Its
+/// Campaign stays DRAFT (n8n never sees it) until level 2 approves; then only the approved SPOCs stay and it is SCHEDULED.
+model WaCampaignApproval {
+  id          String   @id @default(uuid())
+  tenantId    String
+  campaignId  String   @unique
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  /// manual = WA Create Campaign; email = made from an e-mail campaign (CASPA WAEM-, G9)
+  source      String   @default("manual")
+  createdById String
+  scheduledAt DateTime
+  spocCount   Int      @default(0)
+
+  l1UserId String?
+  l1Status String    @default("") // skipped | pending | approved | rejected
+  l1At     DateTime?
+  l1Note   String?
+  l2UserId String?
+  l2Status String    @default("") // waiting | pending | approved | rejected
+  l2At     DateTime?
+  l2Note   String?
+  status   String    @default("pending") // pending | approved | rejected
+
+  spocs     WaCampaignApprovalSpoc[]
+  createdAt DateTime                 @default(now())
+  updatedAt DateTime                 @updatedAt
+
+  @@index([tenantId, status])
+  @@index([createdById])
+  @@index([l1UserId])
+  @@index([l2UserId])
+}
+
+/// one ticked SPOC of a scheduled WhatsApp campaign: pending_approval1 | pending_approval2 | approved | rejected
+model WaCampaignApprovalSpoc {
+  id         String             @id @default(uuid())
+  approvalId String
+  approval   WaCampaignApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  spocId     String
+  spoc       ClientSpoc         @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  mobile     String
+  status     String
+  updatedAt  DateTime           @updatedAt
+
+  @@unique([approvalId, spocId])
+  @@index([approvalId, status])
+  @@index([spocId])
+}
+
 model CampaignApprovalLine {
   id          String  @id @default(uuid())
   tenantId    String

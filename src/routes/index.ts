@@ -52,6 +52,7 @@ import personalMailRoutes from "./personalMail.routes";
 import leadsRoutes from "./leads.routes";
 import repliesRoutes from "./replies.routes";
 import whatsappRoutes from "./whatsapp.routes";
+import waCampaignRoutes from "./waCampaign.routes";
 import spocReleaseRoutes from "./spocRelease.routes";
 import { docsEnabled, docsRouter } from "@/docs/docs.routes";
 
@@ -110,6 +111,7 @@ router.use("/personal-mails", personalMailRoutes);
 router.use("/leads", leadsRoutes);
 router.use("/replies", repliesRoutes);
 router.use("/whatsapp", whatsappRoutes);
+router.use("/wa-campaigns", waCampaignRoutes); // G2/G4/G6: scheduled WhatsApp campaigns + 2-level approval
 // SPOC release / takeover requests (CASPA approve_spocs.php)
 router.use("/spoc-releases", spocReleaseRoutes);
 router.use("/meetings", meetingRouter);
