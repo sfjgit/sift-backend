@@ -8,6 +8,7 @@
 // (clients / SPOCs / done = no fresh SPOC left / not done) and the lists behind each, with Calendly bookings
 // matched by mobile. Read only. The dashboard's own WhatsApp filter is ignored here, as in CASPA.
 
+import { personalOk } from "@/services/waPersonal.service";
 import { Request, Response } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
@@ -192,10 +193,11 @@ export const waList = async (req: Request, res: Response) => {
       where: { id: { in: page } },
       select: {
         id: true, firstName: true, lastName: true, designation: true, state: true, clientId: true, client: { select: clientSel },
-        handler: { select: { firstName: true, lastName: true } },
+        handler: { select: { firstName: true, lastName: true } }, phone: true, serviceLine: { select: { code: true } },
       },
     });
     const sp = new Map(spocs.map((s) => [s.id, s]));
+    const personal = await personalOk(req.user.tenantId, spocs); // SL13: false = office / company / shared number
     const meets = await meetMap(page.map((id) => byId.get(id)!.mobile));
     out.rows = page.map((id) => {
       const s = sp.get(id)!;
@@ -205,6 +207,7 @@ export const waList = async (req: Request, res: Response) => {
         id, clientId: s.clientId, ...clientCols(s.client), name: [s.firstName, s.lastName].filter(Boolean).join(" "), designation: s.designation ?? "",
         spocBy: [s.handler.firstName, s.handler.lastName].filter(Boolean).join(" "),
         mobile: r.mobile, sState: s.state ?? "", stage: r.stage, nSent: r.nSent, nFailed: r.nFailed, lastAt: r.last, meet: m?.n ?? 0, meetC: m?.c ?? 0, meetAt: m?.last ?? null, meetEv: m?.event ?? null,
+        personal: personal.get(id) ?? true,
       };
     });
   } else {

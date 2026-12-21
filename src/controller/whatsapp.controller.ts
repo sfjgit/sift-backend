@@ -8,6 +8,7 @@
 //   GET  /whatsapp/queue     what I queued and where each one stands — CASPA "My Scheduled"
 // sift never talks to the provider. n8n pulls the queue (/svc/campaigns/due → audience).
 
+import { NOT_PERSONAL_TEXT, personalOk } from "@/services/waPersonal.service";
 import type { Request, Response } from "express";
 import { z } from "zod";
 import prisma from "@/utils/prisma/client";
@@ -68,10 +69,11 @@ export const waSendBody = z.object({
   programmeId: z.string().uuid(),
 });
 
-type Refusal = { spocId: string; name: string; code: "wrong_list" | "no_number" | "duplicate" | "already_messaged" | "no_room"; text: string };
+type Refusal = { spocId: string; name: string; code: "wrong_list" | "no_number" | "not_personal" | "duplicate" | "already_messaged" | "no_room"; text: string };
 const TEXT: Record<Refusal["code"], string> = {
   wrong_list: "Not a contact you can message from here",
   no_number: "No valid 10-digit mobile",
+  not_personal: NOT_PERSONAL_TEXT, // SL13 (KaaS / TaaS / OEM SPOCs)
   duplicate: "Same mobile as another contact in this send",
   already_messaged: "Already sent this message",
   no_room: "The approved copies of this message are used up",
@@ -87,9 +89,10 @@ export const sendWhatsapp = async (req: Request, res: Response) => {
   const scope = await spocListWhere(req, EMPTY_LIST_QUERY);
   const spocs = await prisma.clientSpoc.findMany({
     where: { AND: [scope, { id: { in: ids } }] },
-    select: { id: true, firstName: true, lastName: true, phone: true, clientId: true },
+    select: { id: true, firstName: true, lastName: true, phone: true, clientId: true, serviceLine: { select: { code: true } } },
   });
   const byId = new Map(spocs.map((s) => [s.id, s]));
+  const personal = await personalOk(req.user.tenantId, spocs); // SL13: CASPA b2ispoc_waKeepPersonal
   const nameOf = (s: { firstName: string; lastName: string | null }) => [s.firstName, s.lastName].filter(Boolean).join(" ");
 
   // CASPA's "already_messaged": this programme already went (or is queued) to the SPOC
@@ -112,6 +115,7 @@ export const sendWhatsapp = async (req: Request, res: Response) => {
     const m = mobile10(s.phone);
     const r = (code: Refusal["code"]) => refused.push({ spocId: id, name: nameOf(s), code, text: TEXT[code] });
     if (!m) { r("no_number"); continue; }
+    if (!personal.get(id)) { r("not_personal"); continue; }
     if (seen.has(m)) { r("duplicate"); continue; }
     if (prior.has(id)) { r("already_messaged"); continue; }
     if (accepted.length >= msg.room) { r("no_room"); continue; }

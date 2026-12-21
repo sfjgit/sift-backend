@@ -11,6 +11,7 @@
 // The Campaign stays DRAFT, so n8n never sees it, until Level 2 approves (G4); then only the approved SPOCs stay and
 // it becomes SCHEDULED at its time. ▶ Send Now is the existing POST /whatsapp/send (queued at once, no approval).
 
+import { NOT_PERSONAL_TEXT, personalOk } from "@/services/waPersonal.service";
 import { Request, Response } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
@@ -119,9 +120,10 @@ export const createWaCampaign = async (req: Request, res: Response) => {
   const scope = await spocListWhere(req, EMPTY_LIST_QUERY);
   const spocs = await prisma.clientSpoc.findMany({
     where: { AND: [scope, { id: { in: ids } }] },
-    select: { id: true, firstName: true, lastName: true, phone: true, clientId: true },
+    select: { id: true, firstName: true, lastName: true, phone: true, clientId: true, serviceLine: { select: { code: true } } },
   });
   const byId = new Map(spocs.map((s) => [s.id, s]));
+  const personal = await personalOk(tenantId, spocs); // SL13: CASPA b2ispoc_waKeepPersonal
   const skipped: Skip[] = [];
   const ok: { id: string; clientId: string; mobile: string }[] = [];
   const seen = new Set<string>();
@@ -131,6 +133,7 @@ export const createWaCampaign = async (req: Request, res: Response) => {
     const name = fullName(s)!;
     const m = mobile10(s.phone);
     if (!m) { skipped.push({ spocId: id, name, text: "No valid 10-digit mobile" }); continue; }
+    if (!personal.get(id)) { skipped.push({ spocId: id, name, text: NOT_PERSONAL_TEXT }); continue; }
     if (seen.has(m)) { skipped.push({ spocId: id, name, text: "Same mobile as another SPOC in this campaign" }); continue; }
     seen.add(m);
     ok.push({ id, clientId: s.clientId, mobile: m });
