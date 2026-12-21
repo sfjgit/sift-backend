@@ -18,7 +18,7 @@ import { tenantIdOrThrow } from "@/utils/prisma/tenant";
 import { createAuditLog } from "@/services/auditLogs.service";
 
 /** tables whose columns can be controlled */
-export const ACCESS_TABLES = ["clients"] as const;
+export const ACCESS_TABLES = ["clients", "workspace"] as const;
 
 type AccessMap = Record<string, Record<string, string[]>>; // table → role → hidden ids
 
@@ -32,6 +32,13 @@ const readSettings = async () => {
   const t = await prisma.tenant.findUniqueOrThrow({ where: { id: tenantIdOrThrow() }, select: { settings: true } });
   const settings = (t.settings ?? {}) as Record<string, unknown>;
   return { settings, access: (settings.columnAccess ?? {}) as AccessMap };
+};
+
+/** the columns hidden from this user on a table (super admin: none). Used by the server to blank them too. */
+export const hiddenColumnsFor = async (table: (typeof ACCESS_TABLES)[number], user: { isSuperAdmin?: boolean; roleId: string }) => {
+  if (user.isSuperAdmin) return new Set<string>();
+  const { access } = await readSettings();
+  return new Set(access[table]?.[user.roleId] ?? []);
 };
 
 export const getMyHiddenColumns = async (req: Request, res: Response) => {

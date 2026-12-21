@@ -1,6 +1,7 @@
 // File: spoc.controller.ts
 // Path: src/controller/spoc.controller.ts
 
+import { hiddenColumnsFor } from "@/controller/columnAccess.controller";
 import { Request, Response } from "express";
 import { CallStatus, Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
@@ -595,6 +596,22 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
 };
 
 // ── GET /spocs
+// SL4 — CASPA stripSensitiveFields (view_spoc_csr_dashboard.php L827): a column an admin hid from a role
+// (Column access, table "workspace") is not only off screen, it is not sent. Keys = the workspace column keys.
+export const redactSpocRow = <T extends Record<string, unknown>>(row: T, hidden: Set<string>): T => {
+  if (!hidden.size) return row;
+  const r = row as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const client = r.client ? { ...r.client } : r.client;
+  if (client && hidden.has("category") && client.company) client.company = { ...client.company, category: null };
+  if (client && hidden.has("csrSpent")) client.csr = null;
+  const caspaId = r.caspaId && {
+    ...r.caspaId,
+    ...(hidden.has("caspaClientId") && { client: null }),
+    ...(hidden.has("caspaSpocId") && { spoc: null }),
+  };
+  return { ...row, client, ...(r.caspaId && { caspaId }) };
+};
+
 export const listSpocs = async (req: Request, res: Response) => {
   const q = req.validatedQuery as ListSpocsQuery;
   const where = await spocListWhere(req, q);
@@ -609,15 +626,25 @@ export const listSpocs = async (req: Request, res: Response) => {
     }),
   ]);
 
-  const [reach, extras, meet] = await Promise.all([reachFor(spocs.map((s) => s.id)), rowExtras(spocs), calendlyFor(spocs)]);
+  const [reach, extras, meet, hidden] = await Promise.all([
+    reachFor(spocs.map((s) => s.id)),
+    rowExtras(spocs),
+    calendlyFor(spocs),
+    hiddenColumnsFor("workspace", req.user),
+  ]);
   res.json({
     success: true,
-    data: spocs.map((s) => ({
-      ...toSpocResponse(s, req.permissions!),
-      // + CASPA's Calendly line under the mobile (bookings matched by number)
-      reach: { ...(reach.get(s.id) ?? EMPTY_REACH), meet: meet.get(s.id) ?? null },
-      ...extras(s),
-    })),
+    data: spocs.map((s) =>
+      redactSpocRow(
+        {
+          ...toSpocResponse(s, req.permissions!),
+          // + CASPA's Calendly line under the mobile (bookings matched by number)
+          reach: { ...(reach.get(s.id) ?? EMPTY_REACH), meet: meet.get(s.id) ?? null },
+          ...extras(s),
+        },
+        hidden,
+      ),
+    ),
     meta: pageMeta(total, q.page, q.limit),
   });
 };
@@ -701,6 +728,8 @@ export const exportSelectedSpocs = async (req: Request, res: Response) => {
 
 const writeSpocCsv = async (req: Request, res: Response, q: ListSpocsQuery) => {
   const where = await spocListWhere(req, q);
+  const hidden = await hiddenColumnsFor("workspace", req.user); // SL4: a hidden column is blank in the file too
+  const off = (key: string, v: unknown) => (hidden.has(key) ? "" : v);
   const csvCell = (v: unknown) => {
     const t = v === null || v === undefined ? "" : v instanceof Date ? v.toISOString().replace("T", " ").slice(0, 16) : String(v);
     return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
@@ -733,8 +762,9 @@ const writeSpocCsv = async (req: Request, res: Response, q: ListSpocsQuery) => {
       const r = reach.get(raw.id) ?? EMPTY_REACH;
       res.write(
         [
-          x.caspaId.client, raw.client.name, raw.client.company?.industry?.label, raw.client.company?.category?.label,
-          raw.client.csr?.latestSpentRs, raw.client.csr?.latestFy, x.caspaId.spoc, name(raw), raw.designation,
+          off("caspaClientId", x.caspaId.client), raw.client.name, raw.client.company?.industry?.label,
+          off("category", raw.client.company?.category?.label), off("csrSpent", raw.client.csr?.latestSpentRs),
+          off("csrSpent", raw.client.csr?.latestFy), off("caspaSpocId", x.caspaId.spoc), name(raw), raw.designation,
           raw.department, s.email, s.phone, (s as { phone2?: string | null }).phone2, raw.linkedinUrl, raw.state, raw.district, raw.city, raw.pincode,
           name(raw.handler), x.assignedSales.map((a) => a.name).join("; "), raw.leadStage, raw.callStatus, raw.salesStatus?.label,
           raw.businessUnit?.name, raw.serviceLine?.name, r.mails, r.mails ? (r.mailDelivered ? "Yes" : "No") : "", r.wa,
