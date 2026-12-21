@@ -10,7 +10,7 @@ import { authorize } from "@/middleware/authorize";
 import { idParams, validate } from "@/validators/validator";
 import {
   addHoliday, assignMeta, assignMetaQuery, assignTemplate, checkAssign, checkAssignBody, createAssign, createAssignBody,
-  deleteHoliday, holidayBody, listHolidays,
+  deleteHoliday, holidayBody, listHolidays, listMailboxes, addMailbox, updateMailbox, mailboxBody, mailboxPatch,
 } from "@/controller/campaignAssign.controller";
 
 const router = Router();
@@ -22,4 +22,8 @@ router.post("/", validate.body(createAssignBody), createAssign);
 router.get("/holidays", listHolidays);
 router.post("/holidays", validate.body(holidayBody), addHoliday);
 router.delete("/holidays/:id", validate.params(idParams), deleteHoliday);
+// E5: sender mailboxes (admins)
+router.get("/mailboxes", listMailboxes);
+router.post("/mailboxes", validate.body(mailboxBody), addMailbox);
+router.patch("/mailboxes/:id", validate.request({ params: idParams, body: mailboxPatch }), updateMailbox);
 export default router;

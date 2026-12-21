@@ -629,3 +629,68 @@ export const deleteHoliday = async (req: Request, res: Response) => {
   await prisma.holiday.deleteMany({ where: { id: String(req.params.id) } });
   res.json({ success: true });
 };
+
+// ── 6. E5 sender mailboxes (CASPA tbl_domain_data): who sends from which mailbox, for which BU + line.
+// Admins allocate them; the person creating a campaign only ever sees their own pool (meta.senders).
+// No password is stored in sift — the sending credentials live with n8n.
+export const mailboxBody = z.object({
+  email: z.string().trim().toLowerCase().email().max(200),
+  domain: z.string().trim().toLowerCase().max(200).optional(),
+  ownerId: z.string().uuid().nullable().optional(),
+  businessUnit: z.enum(["CSR", "B2G", "B2I"]).nullable().optional(),
+  serviceLine: CATEGORY.nullable().optional(),
+  templateType: z.enum(["generic", "personal", "both"]).nullable().optional(),
+  isActive: z.boolean().optional(),
+});
+export const mailboxPatch = mailboxBody.omit({ email: true }).partial();
+
+export const listMailboxes = async (req: Request, res: Response) => {
+  if (!isAdmin(req)) throw ApiError(403, "Only an admin can see every sender mailbox", "FORBIDDEN");
+  const rows = await prisma.senderMailbox.findMany({
+    orderBy: [{ isActive: "desc" }, { email: "asc" }],
+    select: {
+      id: true, email: true, domain: true, ownerId: true, businessUnit: true, serviceLine: true, templateType: true,
+      health: true, isActive: true, legacyCaspaId: true, createdAt: true,
+    },
+  });
+  const owners = await prisma.user.findMany({
+    where: { id: { in: [...new Set(rows.map((r) => r.ownerId).filter(Boolean))] as string[] } },
+    select: { id: true, firstName: true, lastName: true },
+  });
+  const nm = new Map(owners.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(" ")]));
+  res.json({ success: true, data: rows.map((r) => ({ ...r, owner: r.ownerId ? (nm.get(r.ownerId) ?? null) : null })) });
+};
+
+export const addMailbox = async (req: Request, res: Response) => {
+  if (!isAdmin(req)) throw ApiError(403, "Only an admin can add a sender mailbox", "FORBIDDEN");
+  const b = req.validatedBody as z.infer<typeof mailboxBody>;
+  const r = await prisma.senderMailbox.create({
+    data: {
+      tenantId: req.user.tenantId,
+      email: b.email,
+      domain: b.domain || domainOf(b.email),
+      ownerId: b.ownerId ?? null,
+      businessUnit: b.businessUnit ?? "CSR",
+      serviceLine: b.serviceLine ?? null,
+      templateType: b.templateType ?? null,
+      isActive: b.isActive ?? true,
+      addedById: req.user.id,
+    },
+  });
+  res.status(201).json({ success: true, data: { id: r.id } });
+};
+
+export const updateMailbox = async (req: Request, res: Response) => {
+  if (!isAdmin(req)) throw ApiError(403, "Only an admin can change a sender mailbox", "FORBIDDEN");
+  const b = req.validatedBody as z.infer<typeof mailboxPatch>;
+  const data: Prisma.SenderMailboxUpdateManyMutationInput & { ownerId?: string | null } = {};
+  if (b.domain !== undefined) data.domain = b.domain;
+  if (b.ownerId !== undefined) data.ownerId = b.ownerId;
+  if (b.businessUnit !== undefined) data.businessUnit = b.businessUnit;
+  if (b.serviceLine !== undefined) data.serviceLine = b.serviceLine;
+  if (b.templateType !== undefined) data.templateType = b.templateType;
+  if (b.isActive !== undefined) data.isActive = b.isActive;
+  const n = await prisma.senderMailbox.updateMany({ where: { id: String(req.params.id) }, data });
+  if (!n.count) throw ApiError(404, "Sender mailbox not found", "NOT_FOUND");
+  res.json({ success: true });
+};
