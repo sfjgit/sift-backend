@@ -27,6 +27,7 @@ import prisma from "@/utils/prisma/client";
 import { ApiError } from "@/utils/httpError";
 import { scopeOf } from "@/controller/spoc.controller";
 import { createApproval } from "@/controller/campaignApproval.controller";
+import { DocError, parseCampaignDoc } from "@/services/campaignDoc.service";
 
 const SENDER_LIMIT = 50; // SPOCs per sender mailbox per campaign date
 const DOMAIN_CAP = 3; // per sender mailbox, to one recipient company domain, per day
@@ -692,4 +693,16 @@ export const updateMailbox = async (req: Request, res: Response) => {
   const n = await prisma.senderMailbox.updateMany({ where: { id: String(req.params.id) }, data });
   if (!n.count) throw ApiError(404, "Sender mailbox not found", "NOT_FOUND");
   res.json({ success: true });
+};
+
+// ── S4.2: CASPA enrichment_management.php ?action=parse_campaign_attachment: a Word / PDF file with the
+// whole campaign (main mail + FU1–5) → the six stages for "Type them here". Nothing is stored.
+export const parseCampaignFile = async (req: Request, res: Response) => {
+  if (!req.file) throw ApiError(400, "Choose a .docx or .pdf file", "NO_FILE");
+  try {
+    res.json({ success: true, data: await parseCampaignDoc(req.file.buffer, req.file.originalname) });
+  } catch (e) {
+    if (e instanceof DocError) throw ApiError(400, e.message, "BAD_DOC");
+    throw e;
+  }
 };

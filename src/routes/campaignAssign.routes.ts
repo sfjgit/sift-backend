@@ -11,13 +11,27 @@ import { idParams, validate } from "@/validators/validator";
 import {
   addHoliday, assignMeta, assignMetaQuery, assignTemplate, checkAssign, checkAssignBody, createAssign, createAssignBody,
   deleteHoliday, holidayBody, listHolidays, listMailboxes, addMailbox, updateMailbox, mailboxBody, mailboxPatch,
+  parseCampaignFile,
 } from "@/controller/campaignAssign.controller";
+import multer from "multer";
 
 const router = Router();
 router.use(authenticateUser, authorize("spocs.read"));
 router.get("/meta", validate.query(assignMetaQuery), assignMeta);
 router.get("/template/:id", validate.params(idParams), assignTemplate);
 router.post("/check", validate.body(checkAssignBody), checkAssign);
+// S4.2 Word / PDF → the six stages. Checked by extension: browsers often send a .docx with no / a generic type.
+const docUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } }).single("file");
+router.post(
+  "/parse-file",
+  (req, res, next) =>
+    docUpload(req, res, (err: unknown) =>
+      err instanceof multer.MulterError
+        ? res.status(400).json({ success: false, code: "BAD_UPLOAD", message: err.code === "LIMIT_FILE_SIZE" ? "File too large: 20 MB max." : err.message })
+        : next(err),
+    ),
+  parseCampaignFile,
+);
 router.post("/", validate.body(createAssignBody), createAssign);
 router.get("/holidays", listHolidays);
 router.post("/holidays", validate.body(holidayBody), addHoliday);
