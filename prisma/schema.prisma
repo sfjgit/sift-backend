@@ -3255,15 +3255,17 @@ model CampaignApprovalChain {
 /// two levels — the creator's e-mail chain L1, then its final approver (CampaignApprovalChain.l1UserId / l4UserId). Its
 /// Campaign stays DRAFT (n8n never sees it) until level 2 approves; then only the approved SPOCs stay and it is SCHEDULED.
 model WaCampaignApproval {
-  id          String   @id @default(uuid())
-  tenantId    String
-  campaignId  String   @unique
-  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  id              String   @id @default(uuid())
+  tenantId        String
+  campaignId      String   @unique
+  campaign        Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   /// manual = WA Create Campaign; email = made from an e-mail campaign (CASPA WAEM-, G9)
-  source      String   @default("manual")
-  createdById String
-  scheduledAt DateTime
-  spocCount   Int      @default(0)
+  source          String   @default("manual")
+  /// source=email: the e-mail campaign it was made from (CASPA waem_bridge on approval submit)
+  emailCampaignId String?
+  createdById     String
+  scheduledAt     DateTime
+  spocCount       Int      @default(0)
 
   l1UserId String?
   l1Status String    @default("") // skipped | pending | approved | rejected
@@ -3283,6 +3285,7 @@ model WaCampaignApproval {
   @@index([createdById])
   @@index([l1UserId])
   @@index([l2UserId])
+  @@index([emailCampaignId])
 }
 
 /// one ticked SPOC of a scheduled WhatsApp campaign: pending_approval1 | pending_approval2 | approved | rejected

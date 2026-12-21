@@ -10,8 +10,8 @@
 // (svcCampaign.controller audience).
 //
 // sift differences: who approves whom is a table an admin edits (CampaignApprovalChain / Line), not user ids in the
-// code; comments are rows (CampaignApprovalDecision), not lines appended to remarks; the WhatsApp bridge that CASPA
-// fires on submit belongs to the WhatsApp suite (G); campaigns decided in CASPA are imported as read-only history.
+// code; comments are rows (CampaignApprovalDecision), not lines appended to remarks; the WhatsApp bridge CASPA fires on
+// submit is waemBridge (services/waEmailBridge.service, G9); campaigns decided in CASPA are imported as read-only history.
 
 import { Request, Response } from "express";
 import { CampaignApproval, Prisma } from "@prisma/client";
@@ -20,6 +20,7 @@ import prisma from "@/utils/prisma/client";
 import { ApiError, notFound } from "@/utils/httpError";
 import { audienceWhere } from "@/controller/campaign.controller";
 import { SEGMENTS, segmentWhere } from "@/controller/spoc.controller";
+import { waemBridge } from "@/services/waEmailBridge.service";
 
 type Appr = CampaignApproval;
 type Lvl = 1 | 2 | 3 | 4;
@@ -320,6 +321,9 @@ export async function createApproval(
     return a;
   });
   await advance(a.id);
+  // CASPA waem_bridge: the WhatsApp campaign made from this e-mail campaign (one level: Siva or Harshida). Never fails this.
+  const wa = await waemBridge({ tenantId, emailCampaignId: campaignId, spocIds, serviceLine, createdById });
+  if ("skipped" in wa) console.info(`waemBridge ${campaignId}: ${wa.skipped}`);
   return a.id;
 }
 

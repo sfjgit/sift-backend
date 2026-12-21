@@ -19,6 +19,7 @@ import { ApiError } from "@/utils/httpError";
 import { chainFor } from "@/controller/campaignApproval.controller";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
 import { mobile10, offeredWaMessages } from "@/controller/whatsapp.controller";
+import { waemApprovers } from "@/services/waEmailBridge.service";
 
 export const WA_CAMP_MAX = 5000; // CASPA: up to 5,000 contacts in one campaign
 const AHEAD_MS = 2 * 86_400_000; // CASPA: schedule at least 2 days ahead
@@ -314,7 +315,10 @@ const decideWa = (act: "approve" | "reject") => async (req: Request, res: Respon
   if (!r || r.status !== "pending") throw ApiError(409, "This campaign is no longer waiting for approval.", "NOT_PENDING");
   const lvl = r.l1Status === "pending" ? 1 : r.l2Status === "pending" ? 2 : 0;
   const approver = lvl === 1 ? r.l1UserId : lvl === 2 ? r.l2UserId : null;
-  if (!lvl || approver !== uid) throw ApiError(403, "Only the pending approver can do this.", "NOT_YOUR_TURN");
+  // CASPA: an e-mail-born campaign (WAEM) is ONE level, and EITHER WAEM approver (Siva or Harshida) decides it
+  const waemOk = lvl === 2 && r.source === "email" && (await waemApprovers(req.user.tenantId)).some((a) => a.id === uid);
+  if (!lvl || (approver !== uid && !waemOk)) throw ApiError(403, "Only the pending approver can do this.", "NOT_YOUR_TURN");
+  if (waemOk && approver !== uid) await prisma.waCampaignApproval.update({ where: { id }, data: { l2UserId: uid } }); // who actually decided
   const now = new Date();
   const from = lvl === 1 ? "pending_approval1" : "pending_approval2";
   const L = lvl === 1 ? { status: "l1Status", at: "l1At", note: "l1Note" } : { status: "l2Status", at: "l2At", note: "l2Note" };
@@ -367,3 +371,68 @@ const decideWa = (act: "approve" | "reject") => async (req: Request, res: Respon
 };
 export const approveWaCampaign = decideWa("approve");
 export const rejectWaCampaign = decideWa("reject");
+
+/* ═════════ G9 📧 Email → WhatsApp Report (CASPA wa_camp_approval act=waem) ═════════
+   The WhatsApp campaigns made from e-mail campaigns (waemBridge): which e-mail campaign, its category, the message, when,
+   the approval (one level, Siva or Harshida), how many contacts, how many of the e-mail's SPOCs had no mobile, and the
+   results so far. Everyone sees the ones from the e-mails THEY sent; admins and the WAEM approvers see all (latest 60). */
+export const waemReport = async (req: Request, res: Response) => {
+  const uid = req.user.id;
+  const approvers = await waemApprovers(req.user.tenantId);
+  const isApprover = approvers.some((a) => a.id === uid);
+  const all = req.user.isSuperAdmin || isApprover;
+  const rows = await prisma.waCampaignApproval.findMany({
+    where: { tenantId: req.user.tenantId, source: "email", ...(!all && { createdById: uid }) },
+    orderBy: { createdAt: "desc" },
+    take: 60,
+    include: {
+      campaign: {
+        select: {
+          id: true, campaignNo: true, status: true, dispatchedAt: true, waProgramme: { select: { name: true } },
+          recipients: { select: { status: true, sentAt: true, deliveredAt: true, openedAt: true, repliedAt: true, events: { where: { type: "FAILED" }, select: { raw: true }, take: 1 } } },
+        },
+      },
+      _count: { select: { spocs: true } },
+      spocs: { where: { status: "approved" }, select: { spocId: true } },
+    },
+  });
+  const emailIds = [...new Set(rows.map((r) => r.emailCampaignId).filter((x): x is string => !!x))];
+  const emails = new Map(
+    (
+      await prisma.campaign.findMany({
+        where: { id: { in: emailIds } },
+        select: { id: true, campaignNo: true, name: true, approval: { select: { category: true, serviceLine: true } }, _count: { select: { recipients: { where: { stage: "FRESH" } } } } },
+      })
+    ).map((e) => [e.id, e]),
+  );
+  const names = await userNames(rows.flatMap((r) => [r.createdById, r.l2UserId]));
+  const data = rows.map((r) => {
+    const e = r.emailCampaignId ? emails.get(r.emailCampaignId) : undefined;
+    const t = { sent: 0, delivered: 0, read: 0, replied: 0, failed: 0, held: 0 };
+    for (const x of r.campaign.recipients) {
+      if (x.status === "FAILED") {
+        t.failed++;
+        if (JSON.stringify(x.events[0]?.raw ?? "").includes("131049")) t.held++; // Meta held it (marketing limit per person)
+        continue;
+      }
+      if (!x.sentAt) continue;
+      t.sent++;
+      if (x.deliveredAt || x.openedAt || x.repliedAt) t.delivered++;
+      if (x.openedAt || x.repliedAt) t.read++;
+      if (x.repliedAt) t.replied++;
+    }
+    return {
+      id: r.id, campaignId: r.campaignId, campaignNo: r.campaign.campaignNo,
+      email: e ? { id: e.id, name: e.campaignNo ? `${e.campaignNo} · ${e.name}` : e.name } : null,
+      category: e?.approval?.category ?? e?.approval?.serviceLine ?? "",
+      message: r.campaign.waProgramme?.name ?? "", scheduledAt: r.scheduledAt, createdAt: r.createdAt,
+      createdBy: names.get(r.createdById) ?? "—", status: r.status, campaignStatus: r.campaign.status,
+      l2: { name: r.status === "pending" ? approvers.map((a) => a.name).join(" or ") || "—" : (r.l2UserId ? names.get(r.l2UserId) ?? "—" : "—"), status: r.l2Status, at: r.l2At, note: r.l2Note },
+      contacts: r._count.spocs, approved: r.spocs.length,
+      skipped: e ? Math.max(0, e._count.recipients - r._count.spocs) : null, // the e-mail's SPOCs without a valid mobile
+      sentAt: r.campaign.dispatchedAt, ...t,
+      canDecide: r.status === "pending" && isApprover,
+    };
+  });
+  res.json({ success: true, data: { rows: data, isApprover, approvers: approvers.map((a) => a.name) } });
+};
