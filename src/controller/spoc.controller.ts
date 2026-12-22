@@ -86,6 +86,13 @@ const SPOC_SELECT = {
         },
       },
       csr: { select: { latestFy: true, latestSpentRs: true, csrEligible: true } },
+      // SL14 — CASPA's Annual Revenue column (tbl_csr.annual_revenue): the latest year that has a figure
+      corporateFinancials: {
+        where: { revenueRs: { not: null } },
+        select: { fy: true, revenueRs: true },
+        orderBy: { fy: "desc" },
+        take: 1,
+      },
     },
   },
   handler: { select: PERSON },
@@ -614,6 +621,7 @@ export const redactSpocRow = <T extends Record<string, unknown>>(row: T, hidden:
   const client = r.client ? { ...r.client } : r.client;
   if (client && hidden.has("category") && client.company) client.company = { ...client.company, category: null };
   if (client && hidden.has("csrSpent")) client.csr = null;
+  if (client && hidden.has("revenue")) client.corporateFinancials = [];
   const caspaId = r.caspaId && {
     ...r.caspaId,
     ...(hidden.has("caspaClientId") && { client: null }),
