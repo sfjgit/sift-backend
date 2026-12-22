@@ -116,6 +116,11 @@ interface SpocOnePass {
   call_priority: number;
   worked: number;
   wa_sent: number;
+  clients_assigned: number;
+  clients_unassigned: number;
+  spocs_assigned: number;
+  spocs_unassigned: number;
+  with_call_status: number;
 }
 
 /**
@@ -210,6 +215,11 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
       WHERE length(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g')) >= 10
     ), dupmob AS (
       SELECT m, COUNT(*) AS n FROM mob GROUP BY 1 HAVING COUNT(*) > 1
+    ), asg AS (
+      -- SL2, CASPA getAssignEmpStats: a client is "assigned" when someone is on it right now
+      SELECT sc.id, sc."clientId",
+        EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = sc."clientId" AND a."endedAt" IS NULL) AS on_it
+      FROM scoped sc
     )
     SELECT
       (SELECT COUNT(*) FROM scoped)::int AS total,
@@ -238,13 +248,20 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
         OR EXISTS (SELECT 1 FROM "ClientNote"     n WHERE n."spocId" = x.id)
         OR EXISTS (SELECT 1 FROM "SpocCallEvent"  e WHERE e."spocId" = x.id))::int AS worked,
       (SELECT COUNT(*) FROM scoped x WHERE
-        EXISTS (SELECT 1 FROM "CampaignRecipient" r WHERE r."spocId" = x.id AND r."sentAt" IS NOT NULL))::int AS wa_sent`;
+        EXISTS (SELECT 1 FROM "CampaignRecipient" r WHERE r."spocId" = x.id AND r."sentAt" IS NOT NULL))::int AS wa_sent,
+      (SELECT COUNT(DISTINCT "clientId") FROM asg WHERE on_it)::int AS clients_assigned,
+      (SELECT COUNT(DISTINCT "clientId") FROM asg WHERE NOT on_it)::int AS clients_unassigned,
+      (SELECT COUNT(*) FROM asg WHERE on_it)::int AS spocs_assigned,
+      (SELECT COUNT(*) FROM asg WHERE NOT on_it)::int AS spocs_unassigned,
+      -- SL2, CASPA getCallStatusStats
+      (SELECT COUNT(*) FROM scoped WHERE "callStatus" IS NOT NULL)::int AS with_call_status`;
   // the aggregate always yields exactly one row; the fallback is for the type only
   return (
     rows[0] ?? {
       total: 0, with_email: 0, with_phone: 0, with_li: 0, both: 0, any_gap: 0,
       unique_emails: 0, unique_mobiles: 0, dup_mobs: 0, dup_mob_rows: 0, blank_mobs: 0, clients_covered: 0, dup_addrs: 0, dup_rows: 0,
       pre_mql: 0, mql: 0, sql_: 0, call_priority: 0, worked: 0, wa_sent: 0,
+      clients_assigned: 0, clients_unassigned: 0, spocs_assigned: 0, spocs_unassigned: 0, with_call_status: 0,
     }
   );
 }
@@ -258,7 +275,7 @@ export interface Breakdown {
   clients: number;
 }
 interface BreakdownRow extends Breakdown {
-  dim: "category" | "state";
+  dim: "category" | "state" | "call";
 }
 
 /**
@@ -266,10 +283,10 @@ interface BreakdownRow extends Breakdown {
  * Both come back in ONE round trip (Neon is ~190 ms away, so a second query costs more than the
  * work it does) and from the same slice as the cards, so the bars always add up to the headline.
  */
-async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdown[]; byState: Breakdown[] }> {
+async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdown[]; byState: Breakdown[]; byCallStatus: Breakdown[] }> {
   const rows = await prisma.$queryRaw<BreakdownRow[]>`
     WITH scoped AS (
-      SELECT s.id, s.state, s."clientId"
+      SELECT s.id, s.state, s."clientId", s."callStatus"
       FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
       WHERE ${where}
     )
@@ -290,12 +307,17 @@ async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdow
            COUNT(DISTINCT sc."clientId")::int
       FROM scoped sc
      GROUP BY 1, 2, 3
+    UNION ALL
+    -- SL2: one bar per call outcome (CASPA's call-status breakdown); SPOCs with none are the card's "no status"
+    SELECT 'call', sc."callStatus"::text, sc."callStatus"::text, COUNT(*)::int, COUNT(DISTINCT sc."clientId")::int
+      FROM scoped sc WHERE sc."callStatus" IS NOT NULL
+     GROUP BY 1, 2, 3
      ORDER BY 4 DESC`;
 
-  const take = (dim: BreakdownRow["dim"]) =>
-    rows.filter((r) => r.dim === dim).slice(0, 12)
+  const take = (dim: BreakdownRow["dim"], n = 12) =>
+    rows.filter((r) => r.dim === dim).slice(0, n)
       .map(({ key, label, spocs, clients }) => ({ key, label, spocs, clients }));
-  return { byCategory: take("category"), byState: take("state") };
+  return { byCategory: take("category"), byState: take("state"), byCallStatus: take("call", 20) };
 }
 
 // ── GET /dashboard/coverage
@@ -421,6 +443,17 @@ export const getCoverage = async (req: Request, res: Response) => {
         notWorked: Math.max(0, totalClients - workedClients),
         spocs: stats.worked,
         spocsNotWorked: Math.max(0, stats.total - stats.worked),
+      },
+      // SL2 — CASPA's assignment + call-status cards, over the same filters as everything else
+      assignment: {
+        clientsAssigned: stats.clients_assigned,
+        clientsUnassigned: stats.clients_unassigned,
+        spocsAssigned: stats.spocs_assigned,
+        spocsUnassigned: stats.spocs_unassigned,
+      },
+      callStatus: {
+        withStatus: stats.with_call_status,
+        noStatus: Math.max(0, stats.total - stats.with_call_status),
       },
       // the lead funnel for this slice — drives the one-view's action buttons
       funnel: {
