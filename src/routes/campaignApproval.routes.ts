@@ -9,7 +9,7 @@ import { authorize } from "@/middleware/authorize";
 import { idParams, validate } from "@/validators/validator";
 import {
   approvalCount, approvalDecideBody, approvalOfCampaign, approvalListQuery, approvalRulesBody, approvalSubmitBody, approvalUrgent,
-  approveApproval, getApprovalRules, listApprovals, putApprovalRules, rejectApproval, restoreApproval, submitApproval,
+  approveApproval, getApprovalRules, listApprovals, putApprovalRules, rejectApproval, restoreApproval, submitApproval, emergencyApproval, emergencyBody,
 } from "@/controller/campaignApproval.controller";
 
 const router = Router();
@@ -23,5 +23,7 @@ router.put("/rules", authorize("spocs.read"), validate.body(approvalRulesBody), 
 router.post("/submit", authorize("spocs.read"), validate.body(approvalSubmitBody), submitApproval);
 router.post("/:id/approve", authorize("spocs.read"), validate.request({ params: idParams, body: approvalDecideBody }), approveApproval);
 router.post("/:id/reject", authorize("spocs.read"), validate.request({ params: idParams, body: approvalDecideBody }), rejectApproval);
+// BG19 — a super admin approves everything still waiting, with a comment naming who did not act
+router.post("/:id/emergency", authorize("spocs.read"), validate.request({ params: idParams, body: emergencyBody }), emergencyApproval);
 router.post("/:id/restore", authorize("spocs.read"), validate.request({ params: idParams, body: approvalDecideBody }), restoreApproval);
 export default router;

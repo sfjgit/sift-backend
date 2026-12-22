@@ -465,6 +465,57 @@ const decide = (act: "approve" | "reject") => async (req: Request, res: Response
 export const approveApproval = decide("approve");
 export const rejectApproval = decide("reject");
 
+// ── POST /campaign-approvals/:id/emergency  {note} — BG19, CASPA act=emergency (super admins only)
+// The SPOCs waiting now are approved at this level and every level after it. Each of those levels gets
+// "EMERGENCY approval: <note> - <who> did not approve". SPOCs already rejected stay rejected.
+export const emergencyBody = z.object({ note: z.string().trim().min(5, "Write who did not approve and why it cannot wait.").max(500) });
+
+export const emergencyApproval = async (req: Request, res: Response) => {
+  if (!req.user.isSuperAdmin) throw ApiError(403, "Only a super admin can approve in an emergency.", "NOT_ALLOWED");
+  const { id } = req.validatedParams as { id: string };
+  const note = (req.validatedBody as z.infer<typeof emergencyBody>).note.replace(/\s+/g, " ");
+  let r = await loadPending(id);
+  await catchUp(r);
+  r = await prisma.campaignApproval.findUniqueOrThrow({ where: { id } });
+  const lvl = stageOf(r);
+  if (!lvl) throw ApiError(409, "No level is waiting.", "NOT_PENDING");
+
+  const from = LEVELS.filter((n) => n >= lvl).map(P);
+  const ids = (await prisma.campaignApprovalSpoc.findMany({ where: { approvalId: id, status: { in: from } }, select: { spocId: true } })).map(
+    (x) => x.spocId,
+  );
+  // who did not act, per level: the named approver, or at level 2 the sales people still holding SPOCs
+  const sales = lvl <= 2 ? await salesRows(id) : new Map<string, string[]>();
+  const salesIds = [...new Set([...sales.values()].flat())];
+  const people = [...new Set([...LEVELS.map((n) => lvUser(r, n)), ...salesIds].filter((x): x is string => !!x))];
+  const users = await prisma.user.findMany({ where: { id: { in: people } }, select: { id: true, firstName: true, lastName: true } });
+  const nm = (u: string) => {
+    const x = users.find((y) => y.id === u);
+    return x ? [x.firstName, x.lastName].filter(Boolean).join(" ") : "#" + u.slice(0, 8);
+  };
+
+  const now = new Date();
+  const who = await userName(req.user.id);
+  const data: Record<string, unknown> = { status: "approved" };
+  const decisions: Prisma.CampaignApprovalDecisionCreateManyInput[] = [];
+  for (const n of LEVELS) {
+    if (n < lvl || !["pending", "waiting"].includes(lvStatus(r, n))) continue;
+    const u = lvUser(r, n);
+    const missing = n === 2 ? (salesIds.length ? salesIds.map(nm).join(", ") : "nobody assigned") : u ? nm(u) : "nobody assigned";
+    const c = `EMERGENCY approval: ${note} - ${missing} did not approve`.slice(0, 1000);
+    if (ids.length) decisions.push({ approvalId: id, level: n, action: "approved", userId: req.user.id, userName: who, comment: c, spocIds: ids, at: now });
+    Object.assign(data, { [`l${n}Status`]: "emergency", [`l${n}At`]: now }, n !== 2 && { [`l${n}Note`]: c.slice(0, 500) });
+  }
+  const alive = (await counts(id)).alive; // moving waiting → approved leaves "alive" as it is
+  // all or nothing: the decisions, the SPOCs and the campaign's levels
+  await prisma.$transaction([
+    prisma.campaignApprovalDecision.createMany({ data: decisions }),
+    prisma.campaignApprovalSpoc.updateMany({ where: { approvalId: id, status: { in: from } }, data: { status: "approved" } }),
+    prisma.campaignApproval.update({ where: { id }, data: { ...data, spocCount: alive } }),
+  ]);
+  res.json({ success: true, data: { status: "approved", level: lvl, approved: ids.length } });
+};
+
 // ── POST /campaign-approvals/:id/restore  {restoreIds, restoreNote} — level 3 / 4: approve again only the ticked rejected SPOCs
 export const restoreApproval = async (req: Request, res: Response) => {
   const { id } = req.validatedParams as { id: string };
