@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { z } from "zod";
 import prisma from "@/utils/prisma/client";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
 import { ApiError, notFound } from "@/utils/httpError";
@@ -192,7 +193,24 @@ export const campaignContent = async (req: Request, res: Response) => {
   let stages: Stage[] = [];
   let source: "spoc" | "campaign" | "template" | "" = "";
   let spoc: { id: string; name: string; email: string | null } | null = null;
+  // BG21: this SPOC's own fresh mail can be reviewed until it goes
+  let review: { status: string | null; by: string | null; at: Date | null; canReview: boolean } | null = null;
   if (spocId) {
+    const fr = await prisma.campaignRecipient.findFirst({
+      where: { campaignId: id, spocId, stage: "FRESH" },
+      select: { status: true, sentAt: true, subject: true, body: true, fmReviewStatus: true, fmReviewedById: true, fmReviewedAt: true },
+    });
+    if (fr && (fr.body || fr.fmReviewStatus)) {
+      const by = fr.fmReviewedById
+        ? await prisma.user.findUnique({ where: { id: fr.fmReviewedById }, select: { firstName: true, lastName: true } })
+        : null;
+      review = {
+        status: fr.fmReviewStatus,
+        by: by ? [by.firstName, by.lastName].filter(Boolean).join(" ") : null,
+        at: fr.fmReviewedAt,
+        canReview: fr.status === "PENDING" && !fr.sentAt,
+      };
+    }
     const rows = await prisma.campaignRecipient.findMany({
       where: { campaignId: id, spocId, OR: [{ body: { not: null } }, { subject: { not: null } }] },
       select: { stage: true, subject: true, body: true, email: true, sentAt: true, spoc: { select: { firstName: true, lastName: true, email: true } } },
@@ -228,6 +246,41 @@ export const campaignContent = async (req: Request, res: Response) => {
       templateType: caspa?.templateType ?? null,
       source,
       stages,
+      review,
     },
   });
+};
+
+// ── POST /campaigns/:id/fresh-review  {spocId, action: approve | reject} — BG21, CASPA campaign_template_review
+// Approve marks this SPOC's own fresh mail as reviewed; reject clears it, so it is not sent. Not once it has gone.
+export const freshReviewBody = z.object({ spocId: z.string().uuid(), action: z.enum(["approve", "reject"]) });
+
+export const freshReview = async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const b = req.validatedBody as z.infer<typeof freshReviewBody>;
+  const c = await prisma.campaign.findFirst({ where: { id, tenantId: req.user.tenantId }, select: { createdById: true } });
+  if (!c) throw notFound("Campaign");
+  const wide = req.user.isSuperAdmin || !!req.permissions?.["outreach.read"] || c.createdById === req.user.id;
+  if (!wide) {
+    const mine = await spocListWhere(req, EMPTY_LIST_QUERY);
+    if (!(await prisma.clientSpoc.count({ where: { AND: [mine, { id: b.spocId }] } }))) throw ApiError(403, "This SPOC is not in your scope.", "FORBIDDEN");
+  }
+  const fr = await prisma.campaignRecipient.findFirst({
+    where: { campaignId: id, spocId: b.spocId, stage: "FRESH" },
+    select: { id: true, status: true, sentAt: true, subject: true, body: true },
+  });
+  if (!fr) throw ApiError(404, "Campaign not found for this SPOC", "NOT_FOUND");
+  if (fr.status !== "PENDING" || fr.sentAt) throw ApiError(409, "This fresh mail has already been sent, so it can no longer be changed", "ALREADY_SENT");
+  if (b.action === "approve" && (!(fr.subject ?? "").trim() || !(fr.body ?? "").replace(/<[^>]*>/g, "").trim()))
+    throw ApiError(400, "There is no fresh mail to approve", "NO_MAIL");
+  await prisma.campaignRecipient.update({
+    where: { id: fr.id },
+    data: {
+      fmReviewStatus: b.action === "approve" ? "approved" : "rejected",
+      fmReviewedById: req.user.id,
+      fmReviewedAt: new Date(),
+      ...(b.action === "reject" && { subject: null, body: null }),
+    },
+  });
+  res.json({ success: true, data: { status: b.action === "approve" ? "approved" : "rejected" } });
 };

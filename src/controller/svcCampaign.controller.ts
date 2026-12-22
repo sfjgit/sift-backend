@@ -163,6 +163,8 @@ export const svcAudience = async (req: Request, res: Response) => {
     const recipients = await prisma.campaignRecipient.findMany({
       where: {
         campaignId: campaign.id, stage, status: "PENDING",
+        // BG21: a fresh mail rejected in review is not sent
+        ...(stage === "FRESH" && { OR: [{ fmReviewStatus: null }, { fmReviewStatus: { not: "rejected" } }] }),
         AND: [...(approved ? [{ spocId: { in: approved } }] : []), ...(stops.size ? [{ spocId: { notIn: [...stops.keys()] } }] : [])],
       },
       select: {

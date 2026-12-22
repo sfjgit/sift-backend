@@ -9,7 +9,7 @@ import {
   backupPersonalTemplates, clearPersonalTemplates, deletePersonalTemplates, getPersonalTemplate,
   listPersonalTemplates, personalTemplateIdsBody, personalTemplatePurgeBody, personalTemplateQuery, purgePersonalTemplates,
 } from "@/controller/personalTemplate.controller";
-import { campaignContent, campaignDetail } from "@/controller/campaignDetail.controller";
+import { campaignContent, freshReview, freshReviewBody, campaignDetail } from "@/controller/campaignDetail.controller";
 import { z } from "zod";
 import { authenticateUser } from "@/middleware/auth";
 import { authorize } from "@/middleware/authorize";
@@ -56,6 +56,8 @@ router.post("/", authorize("outreach.manage"), validate.body(campaignBody), crea
 // CASPA 📣 Campaign detail — salespeople too, for campaigns that reached their SPOCs
 router.get("/:id/detail", authorize("spocs.read"), validate.params(idParams), campaignDetail);
 router.get("/:id/content", authorize("spocs.read"), validate.params(idParams), campaignContent);
+// BG21 — review one SPOC's own fresh mail before it goes (approve / reject clears it)
+router.post("/:id/fresh-review", authorize("spocs.read"), validate.request({ params: idParams, body: freshReviewBody }), freshReview);
 router.get("/:id", authorize("outreach.read"), validate.params(idParams), getCampaign);
 router.patch("/:id", authorize("outreach.manage"), validate.request({ params: idParams, body: campaignPatchBody }), updateCampaign);
 router.get("/:id/audience-count", authorize("outreach.read"), validate.params(idParams), audienceCount);

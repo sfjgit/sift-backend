@@ -2710,6 +2710,12 @@ model CampaignRecipient {
   /// Kept on the FRESH row; a follow-up row made later takes its text from here.
   stageContent Json?
 
+  /// BG21 — CASPA fm_review_status: this SPOC's own fresh mail reviewed before it goes.
+  /// approved | rejected (rejected = its text cleared; it is not sent) | null = not reviewed
+  fmReviewStatus String?
+  fmReviewedById String?
+  fmReviewedAt   DateTime?
+
   queuedAt    DateTime?
   sentAt      DateTime?
   deliveredAt DateTime?
