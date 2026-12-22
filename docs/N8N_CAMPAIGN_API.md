@@ -69,6 +69,12 @@ row **per SPOC per stage**, and returns the ones not yet sent for that stage.
 If the campaign has `skipAlreadyCampaigned` on (the default), anyone the campaign's creator has
 already written to in another campaign is left out.
 
+For a follow-up (`FU1`..`FU5`) the CRM also leaves out every SPOC who has **booked a meeting**
+since the campaign was made (a meeting logged in the CRM, the call outcome *Meeting fixed*, or a
+Calendly booking on their mobile / email) or who **replied, unsubscribed or bounced** on this
+campaign. `data.stopped` says how many: `{ "meeting": 3, "replied": 5 }`. Nothing to do on your side —
+just send to `recipients`.
+
 **Response**
 ```json
 {

@@ -25,6 +25,7 @@ import prisma from "@/utils/prisma/client";
 import { ApiError, notFound } from "@/utils/httpError";
 import { runInTenant } from "@/utils/prisma/tenant";
 import { audienceWhere } from "@/controller/campaign.controller";
+import { followUpStops, type StopReason } from "@/services/followUpStop.service";
 
 /** fill {{firstName}} / {{lastName}} / {{client}} in a template */
 const merge = (tpl: string, r: { firstName: string; lastName: string | null; clientName: string }) =>
@@ -46,7 +47,7 @@ export const svcAudience = async (req: Request, res: Response) => {
     where: { id },
     select: {
       id: true, tenantId: true, channel: true, status: true, audience: true,
-      createdById: true, skipAlreadyCampaigned: true,
+      createdById: true, skipAlreadyCampaigned: true, createdAt: true,
       approval: { select: { id: true } },
       messages: { where: { stage }, select: { subject: true, body: true } },
       // WhatsApp: the approved template; the provider needs its approved NAME + variables, not text
@@ -92,7 +93,7 @@ export const svcAudience = async (req: Request, res: Response) => {
       alreadyDone = prior.map((r) => r.spocId);
     }
 
-    const spocs = await prisma.clientSpoc.findMany({
+    const found = await prisma.clientSpoc.findMany({
       where: {
         AND: approved
           ? [{ id: { in: approved } }]
@@ -112,6 +113,17 @@ export const svcAudience = async (req: Request, res: Response) => {
       },
       take: 5000,
     });
+
+    // BG14: a follow-up never goes to a SPOC who booked a meeting, replied, unsubscribed or bounced
+    let stops = new Map<string, StopReason>();
+    if (stage !== "FRESH") {
+      const waiting = await prisma.campaignRecipient.findMany({
+        where: { campaignId: campaign.id, stage, status: "PENDING" },
+        select: { spocId: true },
+      });
+      stops = await followUpStops(campaign.id, campaign.createdAt, [...new Set([...found.map((s) => s.id), ...waiting.map((w) => w.spocId)])]);
+    }
+    const spocs = found.filter((s) => !stops.has(s.id));
 
     // materialise them as recipients once (unique on campaign+spoc), so a second pull is safe
     // a follow-up row takes the FRESH row's sender and, when written up front (E4), its own text
@@ -149,7 +161,10 @@ export const svcAudience = async (req: Request, res: Response) => {
 
     // only hand n8n the ones not already sent
     const recipients = await prisma.campaignRecipient.findMany({
-      where: { campaignId: campaign.id, stage, status: "PENDING", ...(approved && { spocId: { in: approved } }) },
+      where: {
+        campaignId: campaign.id, stage, status: "PENDING",
+        AND: [...(approved ? [{ spocId: { in: approved } }] : []), ...(stops.size ? [{ spocId: { notIn: [...stops.keys()] } }] : [])],
+      },
       select: {
         id: true,
         email: true,
@@ -169,7 +184,9 @@ export const svcAudience = async (req: Request, res: Response) => {
     // a recipient with no text of its own and no campaign text for this stage has nothing to send
     const sendable = recipients.filter((r) => r.body || message);
     if (recipients.length && !sendable.length) throw ApiError(404, `This campaign has no ${stage} message`, "NO_MESSAGE");
-    return sendable.map((r) => {
+    const stopped = { meeting: 0, replied: 0 };
+    for (const why of stops.values()) stopped[why]++;
+    return { stopped, list: sendable.map((r) => {
       const who = {
         firstName: r.spoc.firstName,
         lastName: r.spoc.lastName,
@@ -194,12 +211,13 @@ export const svcAudience = async (req: Request, res: Response) => {
             : null,
         }),
       };
-    });
+    }) };
   });
 
   res.json({
     success: true,
-    data: { channel: campaign.channel, stage, count: data.length, recipients: data },
+    // stopped (BG14): SPOCs left out of this follow-up because they booked a meeting / replied
+    data: { channel: campaign.channel, stage, count: data.list.length, stopped: data.stopped, recipients: data.list },
   });
 };
 
