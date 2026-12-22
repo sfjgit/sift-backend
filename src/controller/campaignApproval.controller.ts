@@ -65,6 +65,61 @@ export async function chainFor(tenantId: string, creatorId: string, serviceLine:
   return { l1: own?.l1UserId ?? null, l3: line?.l3UserId ?? null, l4, salesLevel: line?.salesLevel ?? false };
 }
 
+/** BG16: the BU chain a campaign follows — every SPOC on one business unit that has its own rule (CASPA: B2G) */
+export async function buRuleFor(tenantId: string, spocIds: string[]) {
+  if (!spocIds.length) return null;
+  const rules = await prisma.campaignApprovalBuRule.findMany({ where: { tenantId } });
+  if (!rules.length) return null;
+  const bus = await prisma.$queryRaw<{ code: string | null }[]>`
+    SELECT DISTINCT b.code FROM "ClientSpoc" s LEFT JOIN "BusinessUnit" b ON b.id = s."businessUnitId" WHERE s.id = ANY(${spocIds})`;
+  const code = bus.length === 1 ? bus[0]?.code : null;
+  return code ? (rules.find((r) => r.businessUnit === code) ?? null) : null;
+}
+
+/** BG17: only the rule's creators start that BU's campaigns (CASPA $B2G_APPR_CREATORS; empty = anyone) */
+export async function assertBuCreator(tenantId: string, spocIds: string[], creatorId: string) {
+  const rule = await buRuleFor(tenantId, spocIds);
+  if (rule && rule.creatorIds.length && !rule.creatorIds.includes(creatorId)) {
+    const us = await prisma.user.findMany({ where: { id: { in: rule.creatorIds } }, select: { firstName: true, lastName: true } });
+    const who = us.map((u) => [u.firstName, u.lastName].filter(Boolean).join(" ")).join(", ");
+    throw ApiError(403, `Only ${who || "the listed creators"} start ${rule.businessUnit} campaigns — you can approve or reject them.`, "NOT_A_CREATOR");
+  }
+  return rule;
+}
+
+/** BG18 — CASPA $B2G_APPR_ESCALATE_MINUTES: an approver idle that long is passed over (never the last level) */
+async function passOver(tenantId: string) {
+  const rules = await prisma.campaignApprovalBuRule.findMany({ where: { tenantId, escalateMinutes: { gt: 0 } } });
+  if (!rules.length) return;
+  const rows = await prisma.campaignApproval.findMany({
+    where: { tenantId, status: "pending", imported: false, businessUnit: { in: rules.map((r) => r.businessUnit) } },
+  });
+  for (const r of rows) {
+    const mins = rules.find((x) => x.businessUnit === r.businessUnit)!.escalateMinutes;
+    const n = stageOf(r);
+    if (!n || n >= 4) continue;
+    // level n began when the level before it was decided (or when it was submitted)
+    const began = [r.submittedAt, r.l1At, r.l2At, r.l3At].slice(0, n).filter((d): d is Date => !!d).reduce((a, b) => (b > a ? b : a));
+    if (Date.now() - began.getTime() < mins * 60_000) continue;
+    const u = lvUser(r, n);
+    const who = u ? await userName(u) : "nobody assigned";
+    const c = `Passed over: ${who} did not act within ${mins} minutes`;
+    const ids = (await prisma.campaignApprovalSpoc.findMany({ where: { approvalId: r.id, status: P(n) }, select: { spocId: true } })).map((x) => x.spocId);
+    const now = new Date();
+    await prisma.$transaction([
+      ...(ids.length
+        ? [prisma.campaignApprovalDecision.create({ data: { approvalId: r.id, level: n, action: "passed", userId: null, userName: "System", comment: c, spocIds: ids, at: now } })]
+        : []),
+      prisma.campaignApprovalSpoc.updateMany({ where: { approvalId: r.id, status: P(n) }, data: { status: P(n + 1) } }),
+      prisma.campaignApproval.updateMany({
+        where: { id: r.id, status: "pending", [`l${n}Status`]: "pending" },
+        data: { [`l${n}Status`]: "passed", [`l${n}At`]: now, [`l${n}Note`]: c.slice(0, 500), [`l${n + 1}Status`]: "pending" },
+      }),
+    ]);
+    await advance(r.id);
+  }
+}
+
 /** SPOCs waiting at level 2 → their client's active sales people */
 async function salesRows(approvalId: string): Promise<Map<string, string[]>> {
   const rows = await prisma.$queryRaw<{ spoc_id: string; sales: string[] | null }[]>`
@@ -141,7 +196,7 @@ export async function advance(id: string) {
       return;
     }
     if (await closeIfDone(id)) return;
-    if (n === 2) {
+    if (n === 2 && !r.businessUnit) {
       const line = await prisma.campaignApprovalLine.findFirst({ where: { tenantId: r.tenantId, serviceLine: r.serviceLine } });
       if (!line?.salesLevel) {
         await move(id, [P(2)], null, P(3));
@@ -197,7 +252,7 @@ async function catchUp(r: Appr) {
   const done = (k: number) => ["approved", "skipped"].includes(lvStatus(r, k));
   if (done(1)) await move(r.id, [P(1)], null, P(2));
   if (stage >= 3 && done(2)) {
-    if (r.l2Status === "skipped") await move(r.id, [P(2)], null, P(3));
+    if (r.l2Status === "skipped" || r.businessUnit) await move(r.id, [P(2)], null, P(3));
     else {
       const skipU = [r.createdById, r.l1UserId].filter(Boolean) as string[];
       const auto = [...(await salesRows(r.id))].filter(([, s]) => !s.length || s.some((u) => skipU.includes(u))).map(([k]) => k);
@@ -280,6 +335,7 @@ export const submitApproval = async (req: Request, res: Response) => {
   const serviceLine = code === "KAAS" || code === "OEM" ? "KaaS" : code === "TAAS" ? "TaaS" : "CSR";
   const meta = ((campaign.audience as { caspa?: { category?: string } } | null)?.caspa ?? {}) as { category?: string };
 
+  await assertBuCreator(req.user.tenantId, spocIds, campaign.createdById); // BG17
   const id = await createApproval(req.user.tenantId, campaignId, spocIds, serviceLine, meta.category ?? null, campaign.createdById, !!oneLevel);
   res.status(201).json({ success: true, data: await approvalSummary(id) });
 };
@@ -294,7 +350,13 @@ export async function createApproval(
   createdById: string,
   oneLevel: boolean,
 ) {
-  const ch = await chainFor(tenantId, createdById, serviceLine);
+  let ch = await chainFor(tenantId, createdById, serviceLine);
+  // BG16: a BU with its own chain (B2G): L1 the creator's peer, L2 a fixed manager, L3 sales head, L4 final
+  const rule = await buRuleFor(tenantId, spocIds);
+  if (rule) {
+    const peers = (rule.peers ?? {}) as Record<string, string>;
+    ch = { l1: peers[createdById] ?? null, l3: rule.l3UserId, l4: rule.l4UserId ?? ch.l4, salesLevel: false };
+  }
   const l1s = !ch.l1 ? "skipped" : ch.l1 === createdById ? "approved" : "pending";
   const now = new Date();
   const a = await prisma.$transaction(async (tx) => {
@@ -311,6 +373,8 @@ export async function createApproval(
         l1Status: l1s,
         l1At: l1s === "approved" ? now : null,
         l2Status: l1s === "pending" ? "waiting" : "pending",
+        l2UserId: oneLevel ? null : (rule?.l2UserId ?? null),
+        businessUnit: rule?.businessUnit ?? null,
         l3UserId: oneLevel ? null : ch.l3,
         l3Status: "waiting",
         l4UserId: oneLevel ? null : ch.l4,
@@ -331,7 +395,7 @@ export async function createApproval(
 
 async function approvalSummary(id: string) {
   const r = await prisma.campaignApproval.findUniqueOrThrow({ where: { id } });
-  const ids = [r.l1UserId, r.l3UserId, r.l4UserId].filter(Boolean) as string[];
+  const ids = [r.l1UserId, r.l2UserId, r.l3UserId, r.l4UserId].filter(Boolean) as string[];
   const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, firstName: true, lastName: true } });
   const nm = (u: string | null) => {
     const x = users.find((y) => y.id === u);
@@ -343,7 +407,8 @@ async function approvalSummary(id: string) {
     stage: stageOf(r),
     l1: nm(r.l1UserId),
     l1Status: r.l1Status,
-    l2: "sales person(s) of the clients",
+    l2: r.businessUnit ? nm(r.l2UserId) : "sales person(s) of the clients",
+    businessUnit: r.businessUnit,
     l2Status: r.l2Status,
     l3: nm(r.l3UserId),
     l3Status: r.l3Status,
@@ -380,11 +445,12 @@ const decide = (act: "approve" | "reject") => async (req: Request, res: Response
 
   let lvl = stageOf(r);
   let early = false;
-  const sales = lvl === 2 ? await salesRows(id) : new Map<string, string[]>();
+  const salesL2 = (n: number) => n === 2 && !r.businessUnit; // level 2 decided by the clients' sales people
+  const sales = salesL2(lvl) ? await salesRows(id) : new Map<string, string[]>();
   if (lvl >= 2 && lvl < 4) {
     const el = await earlyLevel(r, uid);
     if (el) {
-      const mine = lvl === 2 ? [...sales.values()].some((s) => s.includes(uid)) : lvUser(r, lvl) === uid;
+      const mine = salesL2(lvl) ? [...sales.values()].some((s) => s.includes(uid)) : lvUser(r, lvl) === uid;
       if (!mine) {
         lvl = el;
         early = true;
@@ -393,7 +459,7 @@ const decide = (act: "approve" | "reject") => async (req: Request, res: Response
   }
   const from = [P(lvl)];
   let scope: string[];
-  if (lvl === 2) {
+  if (salesL2(lvl)) {
     scope = [...sales].filter(([, s]) => s.includes(uid)).map(([k]) => k);
     if (!scope.length) throw ApiError(403, "Only the sales person of these clients can do this.", "NOT_YOUR_APPROVAL");
   } else {
@@ -447,7 +513,7 @@ const decide = (act: "approve" | "reject") => async (req: Request, res: Response
     if (rsIds.length) await dec("restored", rsIds, rsNote);
     if (noIds.length) await dec("rejected", noIds, rnote);
     let data: Prisma.CampaignApprovalUpdateInput;
-    if (lvl === 2 || early) data = { [`l${lvl}At`]: now };
+    if (salesL2(lvl) || early) data = { [`l${lvl}At`]: now };
     else if (!approving) data = { [`l${lvl}Status`]: "rejected", [`l${lvl}At`]: now, [`l${lvl}Note`]: rnote.slice(0, 500), status: "rejected" };
     else if (lvl < 4) data = { [`l${lvl}Status`]: "approved", [`l${lvl}At`]: now, [`l${lvl}Note`]: (note || rsNote).slice(0, 500), [`l${lvl + 1}Status`]: "pending" };
     else data = { l4Status: "approved", l4At: now, l4Note: (note || rsNote).slice(0, 500), status: "approved" };
@@ -456,7 +522,7 @@ const decide = (act: "approve" | "reject") => async (req: Request, res: Response
   }
   await advance(id);
   const r2 = await prisma.campaignApproval.findUniqueOrThrow({ where: { id } });
-  const l2Left = lvl === 2 && stageOf(r2) === 2 ? (await salesRows(id)).size : 0;
+  const l2Left = salesL2(lvl) && stageOf(r2) === 2 ? (await salesRows(id)).size : 0;
   res.json({
     success: true,
     data: { status: r2.status, level: lvl, next: stageOf(r2), l2Left, approved: okIds.length, rejected: noIds.length, restored: rsIds.length },
@@ -485,7 +551,7 @@ export const emergencyApproval = async (req: Request, res: Response) => {
     (x) => x.spocId,
   );
   // who did not act, per level: the named approver, or at level 2 the sales people still holding SPOCs
-  const sales = lvl <= 2 ? await salesRows(id) : new Map<string, string[]>();
+  const sales = lvl <= 2 && !r.businessUnit ? await salesRows(id) : new Map<string, string[]>();
   const salesIds = [...new Set([...sales.values()].flat())];
   const people = [...new Set([...LEVELS.map((n) => lvUser(r, n)), ...salesIds].filter((x): x is string => !!x))];
   const users = await prisma.user.findMany({ where: { id: { in: people } }, select: { id: true, firstName: true, lastName: true } });
@@ -501,10 +567,11 @@ export const emergencyApproval = async (req: Request, res: Response) => {
   for (const n of LEVELS) {
     if (n < lvl || !["pending", "waiting"].includes(lvStatus(r, n))) continue;
     const u = lvUser(r, n);
-    const missing = n === 2 ? (salesIds.length ? salesIds.map(nm).join(", ") : "nobody assigned") : u ? nm(u) : "nobody assigned";
+    const missing =
+      n === 2 && !r.businessUnit ? (salesIds.length ? salesIds.map(nm).join(", ") : "nobody assigned") : u ? nm(u) : "nobody assigned";
     const c = `EMERGENCY approval: ${note} - ${missing} did not approve`.slice(0, 1000);
     if (ids.length) decisions.push({ approvalId: id, level: n, action: "approved", userId: req.user.id, userName: who, comment: c, spocIds: ids, at: now });
-    Object.assign(data, { [`l${n}Status`]: "emergency", [`l${n}At`]: now }, n !== 2 && { [`l${n}Note`]: c.slice(0, 500) });
+    Object.assign(data, { [`l${n}Status`]: "emergency", [`l${n}At`]: now, [`l${n}Note`]: c.slice(0, 500) });
   }
   const alive = (await counts(id)).alive; // moving waiting → approved leaves "alive" as it is
   // all or nothing: the decisions, the SPOCs and the campaign's levels
@@ -548,7 +615,7 @@ export const restoreApproval = async (req: Request, res: Response) => {
 async function salesCamps(uid: string, tenantId: string) {
   const rows = await prisma.$queryRaw<{ id: string }[]>`
     SELECT DISTINCT cas."approvalId" id FROM "CampaignApprovalSpoc" cas
-    JOIN "CampaignApproval" ca ON ca.id = cas."approvalId" AND ca."tenantId" = ${tenantId}
+    JOIN "CampaignApproval" ca ON ca.id = cas."approvalId" AND ca."tenantId" = ${tenantId} AND ca."businessUnit" IS NULL
     JOIN "ClientSpoc" s ON s.id = cas."spocId"
     JOIN "ClientAssignment" a ON a."clientId" = s."clientId" AND a.role = 'SALES' AND a."endedAt" IS NULL AND a."userId" = ${uid}
     WHERE cas.status = 'pending_approval2' LIMIT 500`;
@@ -573,6 +640,7 @@ async function mineIds(uid: string, tenantId: string) {
     SELECT a.id FROM "CampaignApproval" a
     WHERE a."tenantId" = ${tenantId} AND a.status = 'pending' AND a.imported = false AND (
       (a."l1UserId" = ${uid} AND a."l1Status" = 'pending')
+      OR (a."l2UserId" = ${uid} AND a."l2Status" = 'pending')
       OR (a."l3UserId" = ${uid} AND a."l3Status" = 'pending')
       OR (a."l4UserId" = ${uid} AND a."l4Status" = 'pending')
       OR (a."l2Status" = 'pending' AND a.id = ANY(${sc}))
@@ -593,6 +661,7 @@ const istDay = (d: Date | null) => (d ? new Date(d.getTime() + 5.5 * 3600_000).t
 
 // ── GET /campaign-approvals/count — campaigns waiting for me
 export const approvalCount = async (req: Request, res: Response) => {
+  await passOver(req.user.tenantId);
   res.json({ success: true, data: { mine: (await mineIds(req.user.id, req.user.tenantId)).length } });
 };
 
@@ -618,6 +687,8 @@ export const approvalListQuery = z.object({
   from: z.string().regex(DAY).optional(),
   to: z.string().regex(DAY).optional(),
   sl: z.enum(["CSR", "KaaS", "TaaS"]).optional(),
+  // BG16: CASPA's B2G page lists B2G campaigns only
+  bu: z.enum(["B2G"]).optional(),
 });
 type ListQ = z.infer<typeof approvalListQuery>;
 
@@ -626,16 +697,18 @@ export const listApprovals = async (req: Request, res: Response) => {
   const uid = req.user.id;
   const tenantId = req.user.tenantId;
   const admin = isAdmin(req);
+  await passOver(tenantId);
   const [lines, l4, mine, my] = await Promise.all([l3Lines(tenantId), isL4(uid, tenantId), mineIds(uid, tenantId), myCamps(uid, tenantId)]);
   const isL3 = lines.some((l) => l.l3UserId === uid);
   const l34 = isL3 || l4;
 
   const where: Prisma.CampaignApprovalWhereInput[] = [];
   if (q.sl) where.push({ serviceLine: q.sl });
+  if (q.bu) where.push({ businessUnit: q.bu });
   if (q.view === "mine") where.push({ id: { in: mine } });
   else if (q.view === "created") where.push({ createdById: uid });
   else if (!admin)
-    where.push({ OR: [{ createdById: uid }, { l1UserId: uid }, { l3UserId: uid }, { l4UserId: uid }, { id: { in: my } }] });
+    where.push({ OR: [{ createdById: uid }, { l1UserId: uid }, { l2UserId: uid }, { l3UserId: uid }, { l4UserId: uid }, { id: { in: my } }] });
   if (q.status === "restored") {
     if (!l34) where.push({ id: { in: [] } });
     else where.push({ decisions: { some: { action: "restored" } } });
@@ -707,10 +780,10 @@ export const listApprovals = async (req: Request, res: Response) => {
   }
 
   const userIds = new Set<string>([uid]);
-  for (const r of rows) [r.createdById, r.l1UserId, r.l3UserId, r.l4UserId].forEach((x) => x && userIds.add(x));
+  for (const r of rows) [r.createdById, r.l1UserId, r.l2UserId, r.l3UserId, r.l4UserId].forEach((x) => x && userIds.add(x));
   const salesByAppr = new Map<string, Map<string, string[]>>();
   for (const r of rows)
-    if (stageOf(r) === 2) {
+    if (stageOf(r) === 2 && !r.businessUnit) {
       const m = await salesRows(r.id);
       salesByAppr.set(r.id, m);
       for (const us of m.values()) us.forEach((u) => userIds.add(u));
@@ -725,7 +798,7 @@ export const listApprovals = async (req: Request, res: Response) => {
   const out = [];
   for (const r of rows) {
     const stage = stageOf(r);
-    const salesOnly = !admin && ![r.createdById, r.l1UserId, r.l3UserId, r.l4UserId].includes(uid);
+    const salesOnly = !admin && ![r.createdById, r.l1UserId, r.l2UserId, r.l3UserId, r.l4UserId].includes(uid);
     let list = recips.filter((x) => x.approval_id === r.id);
     const total = list.length;
     if (salesOnly) {
@@ -753,7 +826,7 @@ export const listApprovals = async (req: Request, res: Response) => {
     }
     const sales = salesByAppr.get(r.id) ?? new Map<string, string[]>();
     const mineS = new Set([...sales].filter(([, us]) => us.includes(uid)).map(([k]) => k));
-    let myTurn = stage === 2 ? mineS.size > 0 : stage > 0 && lvUser(r, stage) === uid;
+    let myTurn = stage === 2 && !r.businessUnit ? mineS.size > 0 : stage > 0 && lvUser(r, stage) === uid;
     let actLevel = stage;
     if (stage >= 2 && !myTurn && r.status === "pending" && !r.imported)
       for (const en of [3, 4])
@@ -775,6 +848,7 @@ export const listApprovals = async (req: Request, res: Response) => {
       name: r.campaign.campaignNo ?? r.campaign.name,
       title: r.campaign.name,
       serviceLine: r.serviceLine,
+      businessUnit: r.businessUnit,
       category: r.category,
       createdBy: nm(r.createdById),
       createdById: r.createdById,
@@ -789,7 +863,13 @@ export const listApprovals = async (req: Request, res: Response) => {
       stage,
       levels: [
         { n: 1, user: nm(r.l1UserId), status: r.l1Status, at: r.l1At, note: r.l1Note },
-        { n: 2, user: [...new Set([...sales.values()].flat())].map(nm).join(", "), status: r.l2Status, at: r.l2At, note: null },
+        {
+          n: 2,
+          user: r.businessUnit ? nm(r.l2UserId) : [...new Set([...sales.values()].flat())].map(nm).join(", "),
+          status: r.l2Status,
+          at: r.l2At,
+          note: r.l2Note,
+        },
         { n: 3, user: nm(r.l3UserId), status: r.l3Status, at: r.l3At, note: r.l3Note },
         { n: 4, user: nm(r.l4UserId), status: r.l4Status, at: r.l4At, note: r.l4Note },
       ],
@@ -857,17 +937,39 @@ export const approvalRulesBody = z.object({
   lines: z
     .array(z.object({ serviceLine: z.enum(["CSR", "KaaS", "TaaS"]), l3UserId: z.string().uuid().nullable(), salesLevel: z.boolean() }))
     .max(10),
+  // BG16 / BG17 / BG18 — CASPA's B2G lists; omit to leave them as they are
+  buRules: z
+    .array(
+      z.object({
+        businessUnit: z.enum(["B2G"]),
+        peers: z.record(z.string().uuid(), z.string().uuid()),
+        l2UserId: z.string().uuid().nullable(),
+        l3UserId: z.string().uuid().nullable(),
+        l4UserId: z.string().uuid().nullable(),
+        creatorIds: z.array(z.string().uuid()).max(100),
+        escalateMinutes: z.number().int().min(0).max(10080),
+      }),
+    )
+    .max(5)
+    .optional(),
 });
 
 export const getApprovalRules = async (req: Request, res: Response) => {
-  const [chains, lines] = await Promise.all([
+  const [chains, lines, buRules] = await Promise.all([
     prisma.campaignApprovalChain.findMany({ where: { tenantId: req.user.tenantId } }),
     prisma.campaignApprovalLine.findMany({ where: { tenantId: req.user.tenantId }, orderBy: { serviceLine: "asc" } }),
+    prisma.campaignApprovalBuRule.findMany({ where: { tenantId: req.user.tenantId }, orderBy: { businessUnit: "asc" } }),
   ]);
-  const ids = [...new Set([...chains.flatMap((c) => [c.creatorId, c.l1UserId, c.l4UserId]), ...lines.map((l) => l.l3UserId)].filter(Boolean))] as string[];
+  const buIds = buRules.flatMap((b) => [
+    b.l2UserId, b.l3UserId, b.l4UserId, ...b.creatorIds,
+    ...Object.entries((b.peers ?? {}) as Record<string, string>).flat(),
+  ]);
+  const ids = [
+    ...new Set([...chains.flatMap((c) => [c.creatorId, c.l1UserId, c.l4UserId]), ...lines.map((l) => l.l3UserId), ...buIds].filter(Boolean)),
+  ] as string[];
   const us = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, firstName: true, lastName: true } });
   const names = Object.fromEntries(us.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(" ")]));
-  res.json({ success: true, data: { chains, lines, names } });
+  res.json({ success: true, data: { chains, lines, buRules, names } });
 };
 
 export const putApprovalRules = async (req: Request, res: Response) => {
@@ -880,6 +982,10 @@ export const putApprovalRules = async (req: Request, res: Response) => {
     if (b.chains.length) await tx.campaignApprovalChain.createMany({ data: b.chains.map((c) => ({ ...c, tenantId: t })) });
     await tx.campaignApprovalLine.deleteMany({ where: { tenantId: t } });
     if (b.lines.length) await tx.campaignApprovalLine.createMany({ data: b.lines.map((l) => ({ ...l, tenantId: t })) });
+    if (b.buRules) {
+      await tx.campaignApprovalBuRule.deleteMany({ where: { tenantId: t } });
+      if (b.buRules.length) await tx.campaignApprovalBuRule.createMany({ data: b.buRules.map((r) => ({ ...r, tenantId: t })) });
+    }
   });
   res.json({ success: true, data: { chains: b.chains.length, lines: b.lines.length } });
 };

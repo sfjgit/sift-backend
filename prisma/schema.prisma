@@ -3191,6 +3191,9 @@ model CampaignApproval {
   l1Note   String?
   l2Status String    @default("")
   l2At     DateTime?
+  /// BG16: a BU chain's fixed level-2 approver (B2G manager); null = the clients' sales people decide level 2
+  l2UserId String?
+  l2Note   String?
   l3UserId String?
   l3Status String    @default("")
   l3At     DateTime?
@@ -3199,6 +3202,9 @@ model CampaignApproval {
   l4Status String    @default("")
   l4At     DateTime?
   l4Note   String?
+
+  /// BG16: the business unit whose own chain this follows ("B2G"); null = the service-line chain
+  businessUnit String?
 
   /// decided in CASPA (imported history): shown, never acted on here
   legacyCaspaId Int?    @unique
@@ -3308,6 +3314,25 @@ model WaCampaignApprovalSpoc {
   @@unique([approvalId, spocId])
   @@index([approvalId, status])
   @@index([spocId])
+}
+
+/// BG16 / BG17 / BG18 — CASPA's $B2G_APPR_* lists: a business unit with its own 4-level chain.
+/// L1 the creator's peer, L2 a fixed manager (no sales-person level), L3 sales head, L4 final approver.
+model CampaignApprovalBuRule {
+  id              String   @id @default(uuid())
+  tenantId        String
+  businessUnit    String
+  /// level 1: { creatorUserId: peerUserId } — a creator without a peer skips level 1
+  peers           Json     @default("{}")
+  l2UserId        String?
+  l3UserId        String?
+  l4UserId        String?
+  /// BG17: only these users start this BU's campaigns (empty = anyone)
+  creatorIds      String[] @default([])
+  /// BG18: an approver idle this many minutes is passed over (never the last level); 0 = never
+  escalateMinutes Int      @default(0)
+
+  @@unique([tenantId, businessUnit])
 }
 
 model CampaignApprovalLine {

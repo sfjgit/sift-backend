@@ -26,7 +26,7 @@ import { z } from "zod";
 import prisma from "@/utils/prisma/client";
 import { ApiError } from "@/utils/httpError";
 import { scopeOf } from "@/controller/spoc.controller";
-import { createApproval } from "@/controller/campaignApproval.controller";
+import { assertBuCreator, createApproval } from "@/controller/campaignApproval.controller";
 import { DocError, parseCampaignDoc } from "@/services/campaignDoc.service";
 
 const SENDER_LIMIT = 50; // SPOCs per sender mailbox per campaign date
@@ -486,6 +486,8 @@ export async function assignCampaign(req: Request, b: z.infer<typeof assignBody>
       personal.set(p.spocId, (p.stages as { stage: string; subject: string | null; body: string }[]) ?? []);
   }
 
+  // BG17: a BU with its own chain (B2G) — only its listed creators start campaigns; checked before anything is written
+  await assertBuCreator(tenantId, final.map((f) => f.spocId), me);
   const { name, time } = await nameAndTime(tenantId, b.category, b.date, b.time ?? null);
   const campaign = await prisma.$transaction(async (tx) => {
     const c = await tx.campaign.create({
