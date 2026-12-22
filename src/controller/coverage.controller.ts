@@ -771,3 +771,69 @@ export const getCoverageReport = async (req: Request, res: Response) => {
   // a category nobody is in is noise on a dashboard
   res.json({ success: true, data: rows.filter((r) => r.totalClients > 0 || r.spocs > 0) });
 };
+
+// ── GET /dashboard/coverage/spoc-summary — SL1, CASPA's 🎯 SPOC Summary (b2ispoc_handleSpocSummary)
+// One row per designation, or per role, over the same slice as the cards: SPOCs, distinct clients,
+// and how many have / lack an email, a mobile, a LinkedIn. The total's client count is its own
+// DISTINCT, not a sum of the rows — one client can have SPOCs under several designations.
+export const spocSummaryQuery = coverageQuery.extend({
+  groupBy: z.enum(["designation", "role"]).default("designation"),
+  limit: z.coerce.number().int().min(1).max(2000).default(500),
+});
+
+interface SummaryRow {
+  group_value: string;
+  group_label: string;
+  total: number;
+  clients: number;
+  has_email: number;
+  has_mobile: number;
+  has_linkedin: number;
+}
+
+export const getSpocSummary = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as z.infer<typeof spocSummaryQuery>;
+  const where = await spocSliceSql(req, q);
+  const has = (col: string) => Prisma.raw(`COUNT(*) FILTER (WHERE btrim(coalesce(s."${col}", '')) <> '')::int`);
+  // designation: the free text as typed (trimmed); role: the SPOC's role-category pick-list value
+  const [key, label, join] =
+    q.groupBy === "role"
+      ? [Prisma.sql`coalesce(rl.id, '')`, Prisma.sql`coalesce(rl.label, '')`, Prisma.sql`LEFT JOIN "Lookup" rl ON rl.id = s."roleCategoryId"`]
+      : [Prisma.sql`btrim(coalesce(s.designation, ''))`, Prisma.sql`btrim(coalesce(s.designation, ''))`, Prisma.empty];
+
+  const [rows, totals] = await Promise.all([
+    prisma.$queryRaw<SummaryRow[]>`
+      SELECT ${key} AS group_value, ${label} AS group_label, COUNT(*)::int AS total, COUNT(DISTINCT s."clientId")::int AS clients,
+        ${has("email")} AS has_email, ${has("phone")} AS has_mobile, ${has("linkedinUrl")} AS has_linkedin
+      FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" ${join}
+      WHERE ${where}
+      GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT ${q.limit}`,
+    prisma.$queryRaw<(Omit<SummaryRow, "group_value" | "group_label"> & { groups: number })[]>`
+      SELECT COUNT(*)::int AS total, COUNT(DISTINCT s."clientId")::int AS clients,
+        ${has("email")} AS has_email, ${has("phone")} AS has_mobile, ${has("linkedinUrl")} AS has_linkedin,
+        COUNT(DISTINCT ${key})::int AS groups
+      FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" ${join}
+      WHERE ${where}`,
+  ]);
+  const shape = (r: Omit<SummaryRow, "group_value" | "group_label">) => ({
+    total: r.total,
+    clients: r.clients,
+    hasEmail: r.has_email,
+    noEmail: r.total - r.has_email,
+    hasMobile: r.has_mobile,
+    noMobile: r.total - r.has_mobile,
+    hasLinkedin: r.has_linkedin,
+    noLinkedin: r.total - r.has_linkedin,
+  });
+  const t = totals[0] ?? { total: 0, clients: 0, has_email: 0, has_mobile: 0, has_linkedin: 0, groups: 0 };
+  res.json({
+    success: true,
+    data: {
+      groupBy: q.groupBy,
+      groupCount: t.groups,
+      truncated: t.groups > rows.length,
+      groups: rows.map((r) => ({ value: r.group_value, label: r.group_label || "N/A", ...shape(r) })),
+      totals: shape(t),
+    },
+  });
+};

@@ -17,6 +17,8 @@ import {
   getCoverageBy,
   getCoverageReport,
   getCoverageTrends,
+  getSpocSummary,
+  spocSummaryQuery,
 } from "@/controller/coverage.controller";
 
 const router = Router();
@@ -28,6 +30,8 @@ router.get("/coverage", read, validate.query(coverageQuery), getCoverage);
 // one breakdown (by category, state, designation, sales status, handler, BU, service line)
 router.get("/coverage/by", read, validate.query(coverageByQuery), getCoverageBy);
 router.get("/coverage/trends", read, getCoverageTrends);
+// SL1 — CASPA's SPOC Summary: per designation / role, with email / mobile / LinkedIn gaps
+router.get("/coverage/spoc-summary", read, validate.query(spocSummaryQuery), getSpocSummary);
 // the coverage matrix — CASPA's Category Report, groupable
 router.get("/coverage/report", read, validate.query(coverageReportQuery), getCoverageReport);
 
