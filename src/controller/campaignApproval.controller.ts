@@ -583,6 +583,37 @@ export const emergencyApproval = async (req: Request, res: Response) => {
   res.json({ success: true, data: { status: "approved", level: lvl, approved: ids.length } });
 };
 
+// ── POST /campaign-approvals/:id/reslot  {date, time} — BG20, CASPA act=reslot
+// Approved after its send time: a new date + time (IST) for the mail not yet sent. The final approver, the creator
+// or a super admin sets it; it must be ahead, Monday to Friday.
+export const reslotBody = z.object({ date: z.string().regex(DAY), time: z.string().regex(/^\d{2}:\d{2}$/) });
+
+export const reslotApproval = async (req: Request, res: Response) => {
+  const { id } = req.validatedParams as { id: string };
+  const b = req.validatedBody as z.infer<typeof reslotBody>;
+  const r = await prisma.campaignApproval.findUnique({ where: { id }, select: { status: true, createdById: true, l4UserId: true, campaignId: true } });
+  if (!r) throw notFound("Approval");
+  if (r.status !== "approved") throw ApiError(409, "Only an approved campaign gets a new send time here.", "NOT_APPROVED");
+  if (!(req.user.isSuperAdmin || r.createdById === req.user.id || r.l4UserId === req.user.id))
+    throw ApiError(403, "The final approver, the creator or a super admin sets the new send time.", "NOT_ALLOWED");
+  const when = new Date(`${b.date}T${b.time}:00+05:30`);
+  if (Number.isNaN(when.getTime()) || when.getTime() <= Date.now()) throw ApiError(400, "Choose a time that is still ahead.", "TIME_PASSED");
+  const dow = new Date(`${b.date}T12:00:00Z`).getUTCDay();
+  if (dow === 0 || dow === 6) throw ApiError(400, "Choose a weekday (Monday to Friday).", "WEEKEND");
+  // the send time lives on the campaign (scheduledAt wins over CASPA's date + time in the audience)
+  const c = await prisma.campaign.findUniqueOrThrow({ where: { id: r.campaignId }, select: { audience: true } });
+  const aud = (c.audience ?? {}) as Record<string, unknown>;
+  const caspa = aud.caspa as Record<string, unknown> | undefined;
+  await prisma.campaign.update({
+    where: { id: r.campaignId },
+    data: {
+      scheduledAt: when,
+      ...(caspa && { audience: { ...aud, caspa: { ...caspa, date: b.date, time: `${b.time}:00` } } as Prisma.InputJsonValue }),
+    },
+  });
+  res.json({ success: true, data: { date: b.date, time: b.time, at: when } });
+};
+
 // ── POST /campaign-approvals/:id/restore  {restoreIds, restoreNote} — level 3 / 4: approve again only the ticked rejected SPOCs
 export const restoreApproval = async (req: Request, res: Response) => {
   const { id } = req.validatedParams as { id: string };
@@ -658,6 +689,19 @@ const sendAt = (c: { scheduledAt: Date | null; audience: unknown }) => {
   return m?.date ? new Date(`${m.date}T${(m.time || "00:00:00").slice(0, 8)}+05:30`) : null;
 };
 const istDay = (d: Date | null) => (d ? new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10) : "");
+const IST = 5.5 * 3600_000;
+/** BG20 — CASPA b2ispoc_apprSlotCheck: the same time of day on the next weekday at least 10 minutes ahead (IST) */
+function nextSlot(at: Date) {
+  const tod = new Date(at.getTime() + IST).toISOString().slice(11, 16);
+  const today = new Date(Date.now() + IST).toISOString().slice(0, 10);
+  for (let i = 0; i < 10; i++) {
+    const day = new Date(Date.parse(`${today}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10);
+    const cand = new Date(`${day}T${tod}:00+05:30`);
+    const dow = new Date(`${day}T12:00:00Z`).getUTCDay(); // 0 Sun … 6 Sat
+    if (dow >= 1 && dow <= 5 && cand.getTime() > Date.now() + 600_000) return { date: day, time: tod };
+  }
+  return null;
+}
 
 // ── GET /campaign-approvals/count — campaigns waiting for me
 export const approvalCount = async (req: Request, res: Response) => {
@@ -795,6 +839,16 @@ export const listApprovals = async (req: Request, res: Response) => {
     return x ? [x.firstName, x.lastName].filter(Boolean).join(" ") : "—";
   };
 
+  // BG20: approved after its send time, with mail still to go → suggest the next slot
+  const late = rows.filter((r) => r.status === "approved" && (sendAt(r.campaign)?.getTime() ?? Infinity) < Date.now()).map((r) => r.campaignId);
+  const unsent = new Set(
+    late.length
+      ? (
+          await prisma.campaignRecipient.groupBy({ by: ["campaignId"], where: { campaignId: { in: late }, stage: "FRESH", status: "PENDING" } })
+        ).map((g) => g.campaignId)
+      : [],
+  );
+
   const out = [];
   for (const r of rows) {
     const stage = stageOf(r);
@@ -878,6 +932,8 @@ export const listApprovals = async (req: Request, res: Response) => {
       l2DoneByMe: salesOnly && stage === 2 && !mineS.size,
       myTurn,
       actLevel,
+      slot: unsent.has(r.campaignId) ? { passed: true, at: sendAt(r.campaign), suggested: nextSlot(sendAt(r.campaign)!) } : null,
+      canReslot: unsent.has(r.campaignId) && (req.user.isSuperAdmin || r.createdById === uid || r.l4UserId === uid),
       comments,
       recipientsTotal: total,
       recipients: list.slice(0, 500).map((x) => {
