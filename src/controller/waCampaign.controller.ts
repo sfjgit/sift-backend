@@ -264,6 +264,8 @@ export const waApprList = async (req: Request, res: Response) => {
           spoc: {
             select: {
               firstName: true, lastName: true, designation: true, clientId: true,
+              businessUnit: { select: { code: true, name: true } },
+              serviceLine: { select: { code: true, name: true } },
               client: { select: { name: true, company: { select: { category: { select: { label: true } } } } } },
             },
           },
@@ -287,6 +289,8 @@ export const waApprList = async (req: Request, res: Response) => {
         recipients: r.spocs.map((x) => ({
           spocId: x.spocId, clientId: x.spoc.clientId, client: x.spoc.client.name,
           category: x.spoc.client.company?.category?.label ?? "",
+          bu: x.spoc.businessUnit?.code ?? x.spoc.businessUnit?.name ?? "",
+          sl: x.spoc.serviceLine?.code ?? x.spoc.serviceLine?.name ?? "",
           name: fullName(x.spoc)!, designation: x.spoc.designation ?? "", mobile: x.mobile, status: x.status,
         })),
       };

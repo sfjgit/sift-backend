@@ -620,13 +620,14 @@ export const listApprovals = async (req: Request, res: Response) => {
     ? await prisma.$queryRaw<
         {
           approval_id: string; spoc_id: string; status: string; name: string; designation: string; email: string | null;
-          client_id: string; client: string; ccat: string; sales_ids: string[] | null; sales: string | null;
+          client_id: string; client: string; ccat: string; bu: string | null; sl: string | null; sales_ids: string[] | null; sales: string | null;
           sent: string | null; sender: string | null;
         }[]
       >`
       SELECT cas."approvalId" approval_id, cas."spocId" spoc_id, cas.status,
         trim(s."firstName" || ' ' || coalesce(s."lastName", '')) name, coalesce(s.designation, '') designation, s.email,
         c.id client_id, c.name client, coalesce(cat.label, '') ccat,
+        coalesce(bu.code, bu.name) bu, coalesce(sl.code, sl.name) sl,
         (SELECT array_agg(a."userId") FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a.role = 'SALES' AND a."endedAt" IS NULL) sales_ids,
         (SELECT string_agg(trim(u."firstName" || ' ' || coalesce(u."lastName", '')), ', ') FROM "ClientAssignment" a JOIN "User" u ON u.id = a."userId"
           WHERE a."clientId" = c.id AND a.role = 'SALES' AND a."endedAt" IS NULL) sales,
@@ -638,6 +639,8 @@ export const listApprovals = async (req: Request, res: Response) => {
       JOIN "Client" c ON c.id = s."clientId"
       LEFT JOIN "ClientRegistration" co ON co."clientId" = c.id
       LEFT JOIN "Lookup" cat ON cat.id = co."categoryId"
+      LEFT JOIN "BusinessUnit" bu ON bu.id = s."businessUnitId"
+      LEFT JOIN "ServiceLine" sl ON sl.id = s."serviceLineId"
       WHERE cas."approvalId" = ANY(${aIds})
       ORDER BY c.name, name`
     : [];
@@ -757,6 +760,8 @@ export const listApprovals = async (req: Request, res: Response) => {
           clientId: x.client_id,
           client: x.client,
           clientCategory: x.ccat,
+          bu: x.bu ?? "",
+          sl: x.sl ?? "",
           assignedSales: x.sales ?? "",
           approvalStatus: x.status,
           sendStatus: x.sent,
