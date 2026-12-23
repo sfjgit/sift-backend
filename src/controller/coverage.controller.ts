@@ -210,10 +210,52 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
   // filter narrows the slice (UAE: 2,371 of 294k), so this is a small set; IN (SELECT unnest)
   // is a hashed semi-join, not a scan of the array per row.
   if (q.f) {
+    // The chips and pills keep big slices ("No email" is 157k SPOCs): shipping those ids costs
+    // ~20 s. They are plain column tests, so they are written as SQL here instead — and that is
+    // only trusted when it counts exactly what the list's own filter counts; otherwise the ids.
+    const fast = chipSql(q.f);
+    if (fast) {
+      const sql = Prisma.join([...and, ...fast], " AND ");
+      const [[row], n] = await Promise.all([
+        prisma.$queryRaw<{ k: number }[]>`SELECT count(*)::int AS k FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${sql}`,
+        prisma.clientSpoc.count({ where: await spocWhere(req, q) }),
+      ]);
+      if (row?.k === n) {
+        and.push(...fast);
+        return finishSlice(and, q);
+      }
+    }
     const ids = (await prisma.clientSpoc.findMany({ where: await spocWhere(req, q), select: { id: true } })).map((r) => r.id);
     and.push(ids.length ? Prisma.sql`s.id IN (SELECT unnest(${ids}::text[]))` : Prisma.sql`FALSE`);
   }
+  return finishSlice(and, q);
+}
 
+/** the chip / pill filters as SQL, or null when f holds anything else (see spoc.controller contactChips) */
+const CHIP_KEYS = new Set(["missing", "has", "leadStage", "callPriority"]);
+const CHIP_COL: Record<string, string> = { email: "email", phone: "phone", linkedin: "linkedinUrl", designation: "designation" };
+function chipSql(f: string): Prisma.Sql[] | null {
+  const raw = new URLSearchParams(f);
+  if ([...raw.keys()].some((k) => !CHIP_KEYS.has(k))) return null;
+  const q = listSpocsQuery.parse(Object.fromEntries(raw));
+  const col = (k: string) => Prisma.raw(`s."${CHIP_COL[k]}"`);
+  const blank = (k: string) => Prisma.sql`(${col(k)} IS NULL OR ${col(k)} = '')`;
+  const out: Prisma.Sql[] = [];
+  for (const m of q.missing ?? []) {
+    if (m === "any") out.push(Prisma.sql`(${blank("email")} OR ${blank("phone")} OR ${blank("linkedin")})`);
+    else if (CHIP_COL[m]) out.push(blank(m));
+    else return null;
+  }
+  for (const h of q.has ?? []) {
+    if (!CHIP_COL[h]) return null;
+    out.push(Prisma.sql`(${col(h)} IS NOT NULL AND ${col(h)} <> '')`);
+  }
+  if (q.leadStage?.length) out.push(Prisma.sql`s."leadStage"::text = ANY(${q.leadStage as string[]})`);
+  if (q.callPriority !== undefined) out.push(Prisma.sql`s."callPriority" = ${q.callPriority}`);
+  return out;
+}
+
+function finishSlice(and: Prisma.Sql[], q: CoverageQuery): Prisma.Sql {
   // Segment tabs. Kept identical to segmentWhere() in spoc.controller.ts — the keywords, and
   // the "Telecommunications & Internet Services is never IT" exclusion.
   if (q.segment) {
