@@ -339,6 +339,7 @@ export const SCOPE_DESCRIPTIONS = {
   DEPARTMENT: "Everyone in my department",
   BU: "Everyone in my business units",
   ALL: "All records",
+  ASSIGNED_CLIENTS: "CASPA Associate: every SPOC of the clients assigned to me (CSR line, validated e-mail)",
 } as const;
 
 // Keys renamed or split from the previous registry — used by

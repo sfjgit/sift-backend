@@ -23,7 +23,7 @@ import { Request, Response } from "express";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/utils/prisma/client";
-import { resolveScopeUserIds } from "@/services/scope.service";
+import { associateSpocSql, resolveScopeUserIds } from "@/services/scope.service";
 import { ApiError } from "@/utils/httpError";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -105,7 +105,7 @@ async function who(req: Request) {
 /** the per-SPOC table for the viewer's scope, as a temp table "sad_t" */
 async function buildBase(tx: Tx, req: Request, ids: string[] | null) {
   const tenant = req.user.tenantId;
-  const scope = ids ? Prisma.sql`AND s."handlerId" = ANY(${ids})` : Prisma.empty;
+  const scope = ids ? Prisma.sql`AND ${req.scope === "ASSIGNED_CLIENTS" ? associateSpocSql(ids) : Prisma.sql`s."handlerId" = ANY(${ids})`}` : Prisma.empty;
   await tx.$executeRaw`DROP TABLE IF EXISTS sad_t`;
   await tx.$executeRaw`
     CREATE TEMP TABLE sad_t ON COMMIT DROP AS
