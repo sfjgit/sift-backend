@@ -24,6 +24,8 @@ import prisma from "@/utils/prisma/client";
 import { clientScopeWhere, getReportingLineIds, spocScopeWhere } from "@/services/scope.service";
 import { programClientIds, workedClient } from "@/controller/spocClientFilters";
 import { swr } from "@/utils/swrCache";
+import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
+import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 
 export const coverageQuery = z.object({
   businessUnitId: z.string().uuid().optional(),
@@ -35,11 +37,38 @@ export const coverageQuery = z.object({
   search: z.string().trim().max(200).optional(),
   /** CASPA's segment tabs — the cards must narrow with the grid, not sit above it saying 47,619 */
   segment: z.enum(["it", "nonit", "itexp", "impl", "donor"]).optional(),
+  /**
+   * The workspace filter panel, whole, as a query string ("cCountry=United+Arab+Emirates&…"),
+   * read with the SPOC list's own rules. Every figure then counts only SPOCs that match — and
+   * only clients with such a SPOC — so a card never shows all of India above a UAE-only grid.
+   * Its own parameter, because the panel's `state` (the SPOC's) is not this endpoint's `state`
+   * (the client's).
+   */
+  f: z.string().max(8000).optional(),
 });
 export type CoverageQuery = z.infer<typeof coverageQuery>;
 
-/** the clients this dashboard is about */
+// the panel's filters as a SPOC condition — resolved once per request query, it is asked for often
+const panelMemo = new WeakMap<object, Promise<Prisma.ClientSpocWhereInput | null>>();
+function panelWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientSpocWhereInput | null> {
+  if (!q.f) return Promise.resolve(null);
+  let p = panelMemo.get(q);
+  if (!p) {
+    const panel = listSpocsQuery.parse(Object.fromEntries(new URLSearchParams(q.f)));
+    p = spocListWhere(req, { ...EMPTY_LIST_QUERY, ...panel } as unknown as ListSpocsQuery);
+    panelMemo.set(q, p);
+  }
+  return p;
+}
+
+/** the clients this dashboard is about (with panel filters: those with a SPOC that matches) */
 async function clientWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientWhereInput> {
+  const base = await clientBaseWhere(req, q);
+  const panel = await panelWhere(req, q);
+  return panel ? { AND: [base, { spocs: { some: panel } }] } : base;
+}
+
+async function clientBaseWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientWhereInput> {
   const owners =
     q.owner === "me"
       ? [req.user.id]
@@ -66,14 +95,16 @@ async function spocWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientS
       : q.owner === "team"
         ? [req.user.id, ...(await getReportingLineIds(req.user.id))]
         : null;
-  return {
+  const base: Prisma.ClientSpocWhereInput = {
     ...(await spocScopeWhere(req.user, req.scope!)),
     isActive: true,
-    client: await clientWhere(req, q),
+    client: await clientBaseWhere(req, q),
     ...(q.businessUnitId && { businessUnitId: q.businessUnitId }),
     ...(q.serviceLineId && { serviceLineId: q.serviceLineId }),
     ...(owners && { handlerId: { in: owners } }),
   };
+  const panel = await panelWhere(req, q);
+  return panel ? { AND: [base, panel] } : base;
 }
 
 /** a contact field that is there — empty string counts as missing, which it is */
@@ -174,6 +205,14 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
   if (q.state)
     and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientLocation" l WHERE l."clientId" = c.id AND lower(l.state) = lower(${q.state}))`);
   if (q.search) and.push(Prisma.sql`c.name ILIKE ${`%${q.search}%`}`);
+
+  // the panel's filters live in Prisma terms, so they reach SQL as the matching ids. A panel
+  // filter narrows the slice (UAE: 2,371 of 294k), so this is a small set; IN (SELECT unnest)
+  // is a hashed semi-join, not a scan of the array per row.
+  if (q.f) {
+    const ids = (await prisma.clientSpoc.findMany({ where: await spocWhere(req, q), select: { id: true } })).map((r) => r.id);
+    and.push(ids.length ? Prisma.sql`s.id IN (SELECT unnest(${ids}::text[]))` : Prisma.sql`FALSE`);
+  }
 
   // Segment tabs. Kept identical to segmentWhere() in spoc.controller.ts — the keywords, and
   // the "Telecommunications & Internet Services is never IT" exclusion.

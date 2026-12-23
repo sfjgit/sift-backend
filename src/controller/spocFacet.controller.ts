@@ -10,6 +10,7 @@
 import { Request, Response } from "express";
 import { z } from "zod";
 import prisma from "@/utils/prisma/client";
+import { swr } from "@/utils/swrCache";
 import { spocListWhere } from "@/controller/spoc.controller";
 import { DES_PRIORITY_TOKEN, TOKEN_COLS, desigLineFor, priorityDesignationWhere, tokens } from "@/controller/spocClientFilters";
 import { DISTANCE_BUCKETS, listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
@@ -62,7 +63,21 @@ const ranked = (m: Map<string, number>, limit = LIMIT) =>
     .slice(0, limit)
     .map(([value, count]) => ({ value, label: value, count }));
 
+// Cached a short while (utils/swrCache): an open-ended list such as "client country" over every
+// SPOC is a ~10 s count. Keyed per user, since "my key accounts" and the like depend on who asks.
+// The builder answers with res.json in three places, so it is handed a stand-in that keeps the data.
 export const spocFacet = async (req: Request, res: Response) => {
+  const key = `facet:${req.user.tenantId}:${req.user.id}:${JSON.stringify(req.validatedQuery)}`;
+  const { value } = await swr(key, async () => {
+    let data: unknown;
+    const keep = { json: (body: { data: unknown }) => ((data = body.data), keep) } as unknown as Response;
+    await buildFacet(req, keep);
+    return data;
+  });
+  res.json({ success: true, data: value });
+};
+
+const buildFacet = async (req: Request, res: Response) => {
   const { key, ...rest } = req.validatedQuery as ListSpocsQuery & { key: string };
   const q = { ...rest } as ListSpocsQuery & Record<string, unknown>;
 

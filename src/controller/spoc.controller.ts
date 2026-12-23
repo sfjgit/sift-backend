@@ -569,6 +569,25 @@ export const EMPTY_LIST_QUERY = {
   sortDir: "desc",
 } as unknown as ListSpocsQuery;
 
+// GET /spocs/segments — the segment tabs' sizes under the filters set (every filter but the tab
+// itself), for when the panel narrows the list: "IT 21,275" above a UAE-only grid is wrong.
+// Cached a short while like the other counts; keyed per user ("my key accounts" depends on who asks).
+export const spocSegmentCounts = async (req: Request, res: Response) => {
+  const q = { ...(req.validatedQuery as ListSpocsQuery), segment: undefined };
+  const { value } = await swr(`seg:${req.user.tenantId}:${req.user.id}:${JSON.stringify(q)}`, async () => {
+    const base = await spocListWhere(req, q);
+    const [all, it, impl, donor, itexp] = await Promise.all([
+      prisma.clientSpoc.count({ where: base }),
+      prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("it")!] } }),
+      prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("impl")!] } }),
+      prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("donor")!] } }),
+      prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("itexp")!] } }),
+    ]);
+    return { all, it, nonit: Math.max(0, all - it), itexp, impl, donor };
+  });
+  res.json({ success: true, data: value });
+};
+
 export const spocFilterOptions = async (req: Request, res: Response) => {
   // depends on scope only (no query), so everyone with ALL shares one entry
   const key = `fo:${req.user.tenantId}:${req.scope === "ALL" ? "*" : req.user.id}`;
