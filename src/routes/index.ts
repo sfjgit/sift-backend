@@ -41,6 +41,18 @@ import dashboardRoutes from "./dashboard.routes";
 import assignmentRoutes from "./assignment.routes";
 import campaignRoutes from "./campaign.routes";
 import weeklyReviewRoutes from "./weeklyReview.routes";
+import deliveryTrackingRoutes from "./deliveryTracking.routes";
+import callPriorityRoutes from "./callPriority.routes";
+import spocActivityDashboardRoutes from "./spocActivityDashboard.routes";
+import salesReviewRoutes from "./salesReview.routes";
+import campaignApprovalRoutes from "./campaignApproval.routes";
+import campaignAssignRoutes from "./campaignAssign.routes";
+import autoCampaignRoutes from "./autoCampaign.routes";
+import personalMailRoutes from "./personalMail.routes";
+import leadsRoutes from "./leads.routes";
+import repliesRoutes from "./replies.routes";
+import whatsappRoutes from "./whatsapp.routes";
+import waCampaignRoutes from "./waCampaign.routes";
 import spocReleaseRoutes from "./spocRelease.routes";
 import { docsEnabled, docsRouter } from "@/docs/docs.routes";
 
@@ -87,6 +99,19 @@ router.use("/assignments", assignmentRoutes);
 router.use("/campaigns", campaignRoutes);
 // weekly plan & review (sales discipline — CASPA meeting_review_form.php)
 router.use("/weekly-review", weeklyReviewRoutes);
+// delivery / recruitment tracking (CASPA delivery_tracking_report.php)
+router.use("/delivery-tracking", deliveryTrackingRoutes);
+router.use("/call-priority", callPriorityRoutes);
+router.use("/spoc-activity", spocActivityDashboardRoutes);
+router.use("/sales-review", salesReviewRoutes);
+router.use("/campaign-approvals", campaignApprovalRoutes);
+router.use("/campaign-assign", campaignAssignRoutes);
+router.use("/auto-campaign", autoCampaignRoutes);
+router.use("/personal-mails", personalMailRoutes);
+router.use("/leads", leadsRoutes);
+router.use("/replies", repliesRoutes);
+router.use("/whatsapp", whatsappRoutes);
+router.use("/wa-campaigns", waCampaignRoutes); // G2/G4/G6: scheduled WhatsApp campaigns + 2-level approval
 // SPOC release / takeover requests (CASPA approve_spocs.php)
 router.use("/spoc-releases", spocReleaseRoutes);
 router.use("/meetings", meetingRouter);

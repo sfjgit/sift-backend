@@ -76,7 +76,8 @@ const CLIENT_LIST_SELECT = {
   // who works the client (set by super admin / clients.assign)
   assignments: {
     where: { endedAt: null },
-    select: { assignedAt: true, user: { select: PERSON } },
+    // role: SALES = CASPA "Assigned Sales", DEVELOPER = CASPA assign_to (finds SPOCs)
+    select: { assignedAt: true, role: true, user: { select: PERSON } },
     orderBy: { assignedAt: "asc" },
   },
   // primary address for the list row
@@ -417,6 +418,7 @@ const clientFilterWhere = async (q: ListClientsQuery, me: string): Promise<Prism
   }
 
   for (const gap of q.missing ?? []) and.push(MISSING_WHERE[gap]!);
+  if (q.hasSpocs === "yes") and.push({ spocs: { some: { isActive: true } } });
   if (q.pipeline) and.push(PIPELINE_WHERE[q.pipeline]!);
   for (const key of q.stepsDone ?? []) and.push({ stepRuns: { some: { status: "DONE", step: { key } } } });
   if (any(q.stepsNotDone)) and.push({ stepRuns: { none: { status: "DONE", step: { key: { in: q.stepsNotDone! } } } } });
@@ -978,6 +980,8 @@ export const addClientNote = async (req: Request, res: Response) => {
       data: { clientId: id, spocId: spocId ?? null, section: section ?? null, authorId: req.user.id, content },
       select: NOTE_SELECT,
     });
+    // a comment on a SPOC is work on it (CASPA bumped updated_at with s_comment)
+    if (spocId) await tx.clientSpoc.update({ where: { id: spocId }, data: { workedAt: new Date() }, select: { id: true } });
 
     await logClientActivity(tx, {
       clientId: id,

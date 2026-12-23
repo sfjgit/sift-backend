@@ -22,6 +22,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { clientScopeWhere, getReportingLineIds, spocScopeWhere } from "@/services/scope.service";
+import { programClientIds, workedClient } from "@/controller/spocClientFilters";
 
 export const coverageQuery = z.object({
   businessUnitId: z.string().uuid().optional(),
@@ -31,6 +32,8 @@ export const coverageQuery = z.object({
   /** whose book — mine, my team's, or everyone I may see */
   owner: z.enum(["me", "team", "all"]).default("all"),
   search: z.string().trim().max(200).optional(),
+  /** CASPA's segment tabs — the cards must narrow with the grid, not sit above it saying 47,619 */
+  segment: z.enum(["it", "nonit", "itexp", "impl", "donor"]).optional(),
 });
 export type CoverageQuery = z.infer<typeof coverageQuery>;
 
@@ -76,9 +79,246 @@ async function spocWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientS
 const present = (field: "email" | "phone" | "linkedinUrl"): Prisma.ClientSpocWhereInput => ({
   AND: [{ [field]: { not: null } }, { [field]: { not: "" } }],
 });
-const absent = (field: "email" | "phone" | "linkedinUrl"): Prisma.ClientSpocWhereInput => ({
-  OR: [{ [field]: null }, { [field]: "" }],
-});
+
+
+// ── the SPOC-side figures, in ONE query ──────────────────────────────────────
+//
+// These eleven numbers used to be eleven separate Prisma calls fired together.
+// Each is only ~200 ms on its own, but at ~190 ms per round trip to Neon, eleven
+// of them held eleven pool connections and starved every other request on the
+// box — measured: coverage ran at a 2.7 s median and a 13.4 s tail, and an
+// unrelated /me/work took 9.6 s waiting for a connection.
+//
+// Conditional aggregation does all eleven in one pass and returns a single row:
+// 3,631 ms -> 258 ms measured on 47,620 SPOCs.
+//
+// The WHERE below must stay in step with spocWhere()/clientWhere() above. It is
+// built from the SAME resolved inputs, right next to them, and
+// scripts/verifyCoverage.ts compares both paths across filter combinations.
+interface SpocOnePass {
+  total: number;
+  with_email: number;
+  with_phone: number;
+  with_li: number;
+  both: number;
+  any_gap: number;
+  unique_emails: number;
+  unique_mobiles: number;
+  dup_mobs: number;
+  dup_mob_rows: number;
+  blank_mobs: number;
+  clients_covered: number;
+  dup_addrs: number;
+  dup_rows: number;
+  pre_mql: number;
+  mql: number;
+  sql_: number;
+  call_priority: number;
+  worked: number;
+  wa_sent: number;
+  clients_assigned: number;
+  clients_unassigned: number;
+  spocs_assigned: number;
+  spocs_unassigned: number;
+  with_call_status: number;
+}
+
+/**
+ * The SPOC slice, as SQL. Shared by the scalar counts and the breakdowns so the two can never
+ * disagree about what "in view" means — CASPA computes its cards and its charts from different
+ * queries, which is why its numbers drift apart.
+ */
+async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql> {
+  const owners =
+    q.owner === "me"
+      ? [req.user.id]
+      : q.owner === "team"
+        ? [req.user.id, ...(await getReportingLineIds(req.user.id))]
+        : null;
+  // the same ids the Prisma scope builders use
+  const spocScope = await spocScopeWhere(req.user, req.scope!);
+  const scopeIds = (spocScope as { handlerId?: { in: string[] } }).handlerId?.in ?? null;
+
+  const and: Prisma.Sql[] = [
+    Prisma.sql`s."isActive" = true`,
+    Prisma.sql`c."deletedAt" IS NULL`,
+    // the roster hides rows whose e-mail AND phone are both known wrong (dataFlagWhere in
+    // spoc.controller.ts), so the cards must hide them too — otherwise the screen shows
+    // "SPOCs 47,620" directly above a grid that says 47,619
+    Prisma.sql`(s."dataFlag" IS NULL OR s."dataFlag" <> 'BOTH_WRONG')`,
+  ];
+  if (scopeIds) {
+    // clientScopeWhere: assigned to it, created it, or owns one of its SPOCs
+    and.push(Prisma.sql`s."handlerId" = ANY(${scopeIds})`);
+    and.push(Prisma.sql`(
+      EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a."userId" = ANY(${scopeIds}) AND a."endedAt" IS NULL)
+      OR c."createdById" = ANY(${scopeIds})
+      OR EXISTS (SELECT 1 FROM "ClientSpoc" sx WHERE sx."clientId" = c.id AND sx."handlerId" = ANY(${scopeIds}))
+    )`);
+  }
+  if (owners) {
+    and.push(Prisma.sql`s."handlerId" = ANY(${owners})`);
+    and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a."userId" = ANY(${owners}) AND a."endedAt" IS NULL)`);
+  }
+  if (q.businessUnitId) {
+    and.push(Prisma.sql`s."businessUnitId" = ${q.businessUnitId}`);
+    and.push(Prisma.sql`c."businessUnitId" = ${q.businessUnitId}`);
+  }
+  if (q.serviceLineId) {
+    and.push(Prisma.sql`s."serviceLineId" = ${q.serviceLineId}`);
+    and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientServiceLine" csl WHERE csl."clientId" = c.id AND csl."serviceLineId" = ${q.serviceLineId})`);
+  }
+  if (q.clientCategoryId)
+    and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientRegistration" r WHERE r."clientId" = c.id AND r."categoryId" = ${q.clientCategoryId})`);
+  if (q.state)
+    and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientLocation" l WHERE l."clientId" = c.id AND lower(l.state) = lower(${q.state}))`);
+  if (q.search) and.push(Prisma.sql`c.name ILIKE ${`%${q.search}%`}`);
+
+  // Segment tabs. Kept identical to segmentWhere() in spoc.controller.ts — the keywords, and
+  // the "Telecommunications & Internet Services is never IT" exclusion.
+  if (q.segment) {
+    const isIt = Prisma.sql`EXISTS (
+      SELECT 1 FROM "ClientRegistration" cr JOIN "Lookup" il ON il.id = cr."industryId"
+      WHERE cr."clientId" = c.id
+        AND (lower(il.label) LIKE '%information technology%'
+          OR lower(il.label) LIKE '%it/computers%'
+          OR lower(il.label) LIKE '%software%'
+          OR lower(il.label) LIKE '%internet%'
+          OR lower(il.label) LIKE '%online classified%')
+        AND NOT (lower(il.label) LIKE '%telecommunications%' AND lower(il.label) LIKE '%internet services%')
+    )`;
+    const role = (code: string) => Prisma.sql`EXISTS (
+      SELECT 1 FROM "ClientCsr" cc JOIN "Lookup" rl ON rl.id = cc."csrRoleId"
+      WHERE cc."clientId" = c.id AND rl.code = ${code}
+    )`;
+    if (q.segment === "it") and.push(isIt);
+    else if (q.segment === "nonit") and.push(Prisma.sql`NOT ${isIt}`);
+    else if (q.segment === "impl") and.push(role("IMPLEMENTING_AGENCY"));
+    else if (q.segment === "donor") and.push(role("DONOR"));
+  }
+
+  return Prisma.join(and, " AND ");
+}
+
+async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
+  const rows = await prisma.$queryRaw<SpocOnePass[]>`
+    WITH scoped AS (
+      SELECT s.id, s.email, s.phone, s."linkedinUrl", s."clientId", s."leadStage", s."callPriority", s."callStatus"
+      FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
+      WHERE ${where}
+    ), dup AS (
+      SELECT lower(btrim(email)) AS e, COUNT(*) AS n FROM scoped
+      WHERE email IS NOT NULL AND email <> '' GROUP BY 1 HAVING COUNT(*) > 1
+    ), mob AS (
+      -- SL3, CASPA getMobileStats: a number = its last 10 digits after cleaning
+      SELECT right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) AS m FROM scoped
+      WHERE length(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g')) >= 10
+    ), dupmob AS (
+      SELECT m, COUNT(*) AS n FROM mob GROUP BY 1 HAVING COUNT(*) > 1
+    ), asg AS (
+      -- SL2, CASPA getAssignEmpStats: a client is "assigned" when someone is on it right now
+      SELECT sc.id, sc."clientId",
+        EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = sc."clientId" AND a."endedAt" IS NULL) AS on_it
+      FROM scoped sc
+    )
+    SELECT
+      (SELECT COUNT(*) FROM scoped)::int AS total,
+      (SELECT COUNT(*) FROM scoped WHERE email IS NOT NULL AND email <> '')::int AS with_email,
+      (SELECT COUNT(*) FROM scoped WHERE phone IS NOT NULL AND phone <> '')::int AS with_phone,
+      (SELECT COUNT(*) FROM scoped WHERE "linkedinUrl" IS NOT NULL AND "linkedinUrl" <> '')::int AS with_li,
+      (SELECT COUNT(*) FROM scoped WHERE email IS NOT NULL AND email <> '' AND phone IS NOT NULL AND phone <> '')::int AS both,
+      (SELECT COUNT(*) FROM scoped WHERE email IS NULL OR email = '' OR phone IS NULL OR phone = '' OR "linkedinUrl" IS NULL OR "linkedinUrl" = '')::int AS any_gap,
+      (SELECT COUNT(DISTINCT email) FROM scoped WHERE email IS NOT NULL AND email <> '')::int AS unique_emails,
+      (SELECT COUNT(DISTINCT m) FROM mob)::int AS unique_mobiles,
+      (SELECT COUNT(*) FROM dupmob)::int AS dup_mobs,
+      (SELECT COALESCE(SUM(n), 0) FROM dupmob)::int AS dup_mob_rows,
+      (SELECT COUNT(*) FROM scoped WHERE phone IS NULL OR btrim(phone) = '')::int AS blank_mobs,
+      (SELECT COUNT(DISTINCT "clientId") FROM scoped)::int AS clients_covered,
+      (SELECT COUNT(*) FROM dup)::int AS dup_addrs,
+      (SELECT COALESCE(SUM(n), 0) FROM dup)::int AS dup_rows,
+      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'PRE_MQL')::int AS pre_mql,
+      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'MQL')::int AS mql,
+      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'SQL')::int AS sql_,
+      (SELECT COUNT(*) FROM scoped WHERE "callPriority" = true)::int AS call_priority,
+      -- "worked" = CASPA's b2ispoc_workedCond: a call status, a comment, a task or call history.
+      -- Same rule as spocClientFilters.workedSpoc, which the chip filters with.
+      (SELECT COUNT(*) FROM scoped x WHERE
+           x."callStatus" IS NOT NULL
+        OR EXISTS (SELECT 1 FROM "WorkTask"       t WHERE t."spocId" = x.id)
+        OR EXISTS (SELECT 1 FROM "ClientNote"     n WHERE n."spocId" = x.id)
+        OR EXISTS (SELECT 1 FROM "SpocCallEvent"  e WHERE e."spocId" = x.id))::int AS worked,
+      (SELECT COUNT(*) FROM scoped x WHERE
+        EXISTS (SELECT 1 FROM "CampaignRecipient" r WHERE r."spocId" = x.id AND r."sentAt" IS NOT NULL))::int AS wa_sent,
+      (SELECT COUNT(DISTINCT "clientId") FROM asg WHERE on_it)::int AS clients_assigned,
+      (SELECT COUNT(DISTINCT "clientId") FROM asg WHERE NOT on_it)::int AS clients_unassigned,
+      (SELECT COUNT(*) FROM asg WHERE on_it)::int AS spocs_assigned,
+      (SELECT COUNT(*) FROM asg WHERE NOT on_it)::int AS spocs_unassigned,
+      -- SL2, CASPA getCallStatusStats
+      (SELECT COUNT(*) FROM scoped WHERE "callStatus" IS NOT NULL)::int AS with_call_status`;
+  // the aggregate always yields exactly one row; the fallback is for the type only
+  return (
+    rows[0] ?? {
+      total: 0, with_email: 0, with_phone: 0, with_li: 0, both: 0, any_gap: 0,
+      unique_emails: 0, unique_mobiles: 0, dup_mobs: 0, dup_mob_rows: 0, blank_mobs: 0, clients_covered: 0, dup_addrs: 0, dup_rows: 0,
+      pre_mql: 0, mql: 0, sql_: 0, call_priority: 0, worked: 0, wa_sent: 0,
+      clients_assigned: 0, clients_unassigned: 0, spocs_assigned: 0, spocs_unassigned: 0, with_call_status: 0,
+    }
+  );
+}
+
+/** one row per bar in the two mini charts CASPA puts beside the cards */
+export interface Breakdown {
+  /** what the drill-down filters on: a category id, or the state's own name */
+  key: string;
+  label: string;
+  spocs: number;
+  clients: number;
+}
+interface BreakdownRow extends Breakdown {
+  dim: "category" | "state" | "call";
+}
+
+/**
+ * SPOCs by client category and SPOCs by state — the two breakdowns beside the cards.
+ * Both come back in ONE round trip (Neon is ~190 ms away, so a second query costs more than the
+ * work it does) and from the same slice as the cards, so the bars always add up to the headline.
+ */
+async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdown[]; byState: Breakdown[]; byCallStatus: Breakdown[] }> {
+  const rows = await prisma.$queryRaw<BreakdownRow[]>`
+    WITH scoped AS (
+      SELECT s.id, s.state, s."clientId", s."callStatus"
+      FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
+      WHERE ${where}
+    )
+    SELECT 'category' AS dim,
+           COALESCE(l.id, '') AS key,
+           COALESCE(NULLIF(btrim(l.label), ''), 'Uncategorised') AS label,
+           COUNT(*)::int AS spocs,
+           COUNT(DISTINCT sc."clientId")::int AS clients
+      FROM scoped sc
+      LEFT JOIN "ClientRegistration" r ON r."clientId" = sc."clientId"
+      LEFT JOIN "Lookup" l ON l.id = r."categoryId"
+     GROUP BY 1, 2, 3
+    UNION ALL
+    SELECT 'state',
+           COALESCE(NULLIF(btrim(sc.state), ''), 'Not recorded'),
+           COALESCE(NULLIF(btrim(sc.state), ''), 'Not recorded'),
+           COUNT(*)::int,
+           COUNT(DISTINCT sc."clientId")::int
+      FROM scoped sc
+     GROUP BY 1, 2, 3
+    UNION ALL
+    -- SL2: one bar per call outcome (CASPA's call-status breakdown); SPOCs with none are the card's "no status"
+    SELECT 'call', sc."callStatus"::text, sc."callStatus"::text, COUNT(*)::int, COUNT(DISTINCT sc."clientId")::int
+      FROM scoped sc WHERE sc."callStatus" IS NOT NULL
+     GROUP BY 1, 2, 3
+     ORDER BY 4 DESC`;
+
+  const take = (dim: BreakdownRow["dim"], n = 12) =>
+    rows.filter((r) => r.dim === dim).slice(0, n)
+      .map(({ key, label, spocs, clients }) => ({ key, label, spocs, clients }));
+  return { byCategory: take("category"), byState: take("state"), byCallStatus: take("call", 20) };
+}
 
 // ── GET /dashboard/coverage
 export const getCoverage = async (req: Request, res: Response) => {
@@ -86,20 +326,13 @@ export const getCoverage = async (req: Request, res: Response) => {
   const clients = await clientWhere(req, q);
   const spocs = await spocWhere(req, q);
 
-  const count = (w: Prisma.ClientSpocWhereInput) =>
-    prisma.clientSpoc.count({ where: { AND: [spocs, w] } });
+  const sliceSql = await spocSliceSql(req, q);
 
   const [
+    stats,
+    breakdowns,
     totalClients,
     clientsWithSpoc,
-    totalSpocs,
-    withEmail,
-    withMobile,
-    withLinkedin,
-    withEmailAndMobile,
-    anyGap,
-    emailGroups,
-    byCategoryRaw,
     byBusinessUnit,
     byServiceLine,
     csrAgg,
@@ -108,18 +341,15 @@ export const getCoverage = async (req: Request, res: Response) => {
     withSpentFigure,
     workedClients,
     distinctCategories,
+    skillingIds,
+    placementIds,
   ] = await Promise.all([
+    // thirteen SPOC-side figures in one round trip — see spocOnePass() above
+    spocOnePass(sliceSql),
+    // the two mini charts, also one round trip, from the same slice
+    spocBreakdowns(sliceSql),
     prisma.client.count({ where: clients }),
     prisma.client.count({ where: { ...clients, spocs: { some: spocs } } }),
-    prisma.clientSpoc.count({ where: spocs }),
-    count(present("email")),
-    count(present("phone")),
-    count(present("linkedinUrl")),
-    count({ AND: [present("email"), present("phone")] }),
-    count({ OR: [absent("email"), absent("phone"), absent("linkedinUrl")] }),
-    // one row per address actually in use — "unique emails" is reach, not row count
-    prisma.clientSpoc.groupBy({ by: ["email"], where: { AND: [spocs, present("email")] }, _count: true }),
-    prisma.clientSpoc.groupBy({ by: ["clientId"], where: spocs, _count: true }),
     prisma.clientSpoc.groupBy({ by: ["businessUnitId"], where: spocs, _count: true }),
     prisma.clientSpoc.groupBy({ by: ["serviceLineId"], where: spocs, _count: true }),
     // CSR spend — the headline figure CASPA leads with (latestSpentRs is the maintained snapshot)
@@ -140,9 +370,18 @@ export const getCoverage = async (req: Request, res: Response) => {
     // programmes coverage: clients that have at least one CSR skilling programme on file
     prisma.client.count({ where: { ...clients, csrPrograms: { some: {} } } }),
     prisma.clientCsr.count({ where: { client: clients, latestSpentRs: { not: null } } }),
-    // "worked" clients — somebody has a task, call or meeting on them (our definition; confirm)
-    prisma.client.count({ where: { ...clients, tasks: { some: {} } } }),
+    // CASPA cworked: clients with at least one worked SPOC
+    prisma.client.count({ where: { AND: [clients, workedClient] } }),
     prisma.clientCompany.groupBy({ by: ["categoryId"], where: { client: clients, categoryId: { not: null } }, _count: true }),
+    // CASPA's Programs (clients) chips: the client's Skilling Programs / Placement Execution lists
+    programClientIds("skilling"),
+    programClientIds("placement"),
+  ]);
+
+  // "All clients in scope (with or without a SPOC)" — CASPA's own wording for these chips
+  const [withSkilling, withPlacement] = await Promise.all([
+    prisma.client.count({ where: { AND: [clients, { id: { in: skillingIds } }] } }),
+    prisma.client.count({ where: { AND: [clients, { id: { in: placementIds } }] } }),
   ]);
 
   // names for the ids the group-bys came back with
@@ -167,15 +406,18 @@ export const getCoverage = async (req: Request, res: Response) => {
         withoutSpoc: Math.max(0, totalClients - clientsWithSpoc),
       },
       spocs: {
-        total: totalSpocs,
-        uniqueEmails: emailGroups.length,
+        total: stats.total,
+        uniqueEmails: stats.unique_emails,
         // addresses used by more than one person, and how many SPOC rows that is between them
-        duplicateEmails: emailGroups.filter((g) => (g._count as number) > 1).length,
-        duplicateRows: emailGroups
-          .filter((g) => (g._count as number) > 1)
-          .reduce((n, g) => n + (g._count as number), 0),
-        perClient: clientsWithSpoc ? Number((totalSpocs / clientsWithSpoc).toFixed(1)) : 0,
-        clientsCovered: byCategoryRaw.length,
+        duplicateEmails: stats.dup_addrs,
+        duplicateRows: stats.dup_rows,
+        // SL3 — CASPA's Unique mobiles card: distinct numbers, repeated numbers, rows on them, blanks
+        uniqueMobiles: stats.unique_mobiles,
+        duplicateMobiles: stats.dup_mobs,
+        duplicateMobileRows: stats.dup_mob_rows,
+        blankMobiles: stats.blank_mobs,
+        perClient: clientsWithSpoc ? Number((stats.total / clientsWithSpoc).toFixed(1)) : 0,
+        clientsCovered: stats.clients_covered,
       },
       csr: {
         // only countable because the figures are stored, not scraped per-request
@@ -191,22 +433,50 @@ export const getCoverage = async (req: Request, res: Response) => {
       programs: {
         withPrograms,
         withoutPrograms: Math.max(0, totalClients - withPrograms),
+        withSkilling,
+        withoutSkilling: Math.max(0, totalClients - withSkilling),
+        withPlacement,
+        withoutPlacement: Math.max(0, totalClients - withPlacement),
       },
       worked: {
         clients: workedClients,
         notWorked: Math.max(0, totalClients - workedClients),
+        spocs: stats.worked,
+        spocsNotWorked: Math.max(0, stats.total - stats.worked),
+      },
+      // SL2 — CASPA's assignment + call-status cards, over the same filters as everything else
+      assignment: {
+        clientsAssigned: stats.clients_assigned,
+        clientsUnassigned: stats.clients_unassigned,
+        spocsAssigned: stats.spocs_assigned,
+        spocsUnassigned: stats.spocs_unassigned,
+      },
+      callStatus: {
+        withStatus: stats.with_call_status,
+        noStatus: Math.max(0, stats.total - stats.with_call_status),
+      },
+      // the lead funnel for this slice — drives the one-view's action buttons
+      funnel: {
+        preMql: stats.pre_mql,
+        mql: stats.mql,
+        sql: stats.sql_,
+        callPriority: stats.call_priority,
       },
       categoriesRepresented: distinctCategories.length,
       reach: {
-        email: withEmail,
-        noEmail: totalSpocs - withEmail,
-        mobile: withMobile,
-        noMobile: totalSpocs - withMobile,
-        linkedin: withLinkedin,
-        noLinkedin: totalSpocs - withLinkedin,
-        emailAndMobile: withEmailAndMobile,
-        anyGap,
+        email: stats.with_email,
+        noEmail: stats.total - stats.with_email,
+        mobile: stats.with_phone,
+        noMobile: stats.total - stats.with_phone,
+        linkedin: stats.with_li,
+        noLinkedin: stats.total - stats.with_li,
+        emailAndMobile: stats.both,
+        anyGap: stats.any_gap,
+        waSent: stats.wa_sent,
+        waNotSent: Math.max(0, stats.total - stats.wa_sent),
       },
+      // the two mini charts beside the cards — same slice as every figure above
+      breakdowns,
       byBusinessUnit: byBusinessUnit
         .map((r) => ({
           id: r.businessUnitId,
@@ -363,6 +633,57 @@ export const getCoverageBy = async (req: Request, res: Response) => {
   });
 };
 
+// ── GET /dashboard/coverage/trends — the workspace charts row
+// Time series we actually hold, tenant-wide: campaign messages sent (by day, recent),
+// meetings (by month), and SPOCs added (by month — the pipeline filling up). CASPA drew
+// "Messages sent" / "Daily activity" per record; this is the same idea at dashboard level.
+export const getCoverageTrends = async (req: Request, res: Response) => {
+  type Bucket = { bucket: string; value: number };
+  const tenantId = req.user.tenantId;
+  const [messagesByDay, meetingsByMonth, spocsByMonth, financialBands] = await Promise.all([
+    prisma.$queryRaw<Bucket[]>`
+      SELECT to_char(date_trunc('day', r."sentAt"), 'YYYY-MM-DD') AS bucket, COUNT(*)::int AS value
+        FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
+       WHERE c."tenantId" = ${tenantId} AND r."sentAt" IS NOT NULL
+         AND r."sentAt" >= now() - interval '45 days'
+       GROUP BY 1 ORDER BY 1 ASC`,
+    prisma.$queryRaw<Bucket[]>`
+      SELECT to_char(date_trunc('month', t."dueAt"), 'YYYY-MM') AS bucket, COUNT(*)::int AS value
+        FROM "WorkTask" t
+       WHERE t."tenantId" = ${tenantId} AND t.kind = 'MEETING' AND t."dueAt" IS NOT NULL
+         AND t."dueAt" >= now() - interval '12 months'
+       GROUP BY 1 ORDER BY 1 ASC`,
+    prisma.$queryRaw<Bucket[]>`
+      SELECT to_char(date_trunc('month', s."createdAt"), 'YYYY-MM') AS bucket, COUNT(*)::int AS value
+        FROM "ClientSpoc" s
+       WHERE s."tenantId" = ${tenantId} AND s."createdAt" >= now() - interval '12 months'
+       GROUP BY 1 ORDER BY 1 ASC`,
+    // Financial profile — clients per CSR-spend band (this is a CSR CRM; revenue is unfilled,
+    // but CSR spend is). Bands in crore (₹1 Cr = 1e7); each client on its latest FY's spend.
+    prisma.$queryRaw<Bucket[]>`
+      SELECT band AS bucket, COUNT(*)::int AS value FROM (
+        SELECT
+          CASE
+            WHEN r < 1e7 THEN '< ₹1 Cr'
+            WHEN r < 5e7 THEN '₹1–5 Cr'
+            WHEN r < 1e8 THEN '₹5–10 Cr'
+            WHEN r < 5e8 THEN '₹10–50 Cr'
+            ELSE '₹50 Cr+'
+          END AS band,
+          CASE
+            WHEN r < 1e7 THEN 1 WHEN r < 5e7 THEN 2 WHEN r < 1e8 THEN 3 WHEN r < 5e8 THEN 4 ELSE 5
+          END AS ord
+        FROM (
+          SELECT DISTINCT ON (f."clientId") f."spentRs"::float8 AS r
+            FROM "ClientCsrFinancial" f JOIN "Client" c ON c.id = f."clientId"
+           WHERE c."tenantId" = ${tenantId} AND c."deletedAt" IS NULL AND f."spentRs" IS NOT NULL
+           ORDER BY f."clientId", f.fy DESC
+        ) z
+      ) y GROUP BY band, ord ORDER BY ord ASC`,
+  ]);
+  res.json({ success: true, data: { messagesByDay, meetingsByMonth, spocsByMonth, financialBands } });
+};
+
 // ── GET /dashboard/coverage/report — CASPA's "Category Report", same columns
 //
 //   Client Category | Total Clients | Clients (with SPOC) | SPOCs | Has Email | No Email |
@@ -449,4 +770,70 @@ export const getCoverageReport = async (req: Request, res: Response) => {
   const rows = await Promise.all(groups.map(row));
   // a category nobody is in is noise on a dashboard
   res.json({ success: true, data: rows.filter((r) => r.totalClients > 0 || r.spocs > 0) });
+};
+
+// ── GET /dashboard/coverage/spoc-summary — SL1, CASPA's 🎯 SPOC Summary (b2ispoc_handleSpocSummary)
+// One row per designation, or per role, over the same slice as the cards: SPOCs, distinct clients,
+// and how many have / lack an email, a mobile, a LinkedIn. The total's client count is its own
+// DISTINCT, not a sum of the rows — one client can have SPOCs under several designations.
+export const spocSummaryQuery = coverageQuery.extend({
+  groupBy: z.enum(["designation", "role"]).default("designation"),
+  limit: z.coerce.number().int().min(1).max(2000).default(500),
+});
+
+interface SummaryRow {
+  group_value: string;
+  group_label: string;
+  total: number;
+  clients: number;
+  has_email: number;
+  has_mobile: number;
+  has_linkedin: number;
+}
+
+export const getSpocSummary = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as z.infer<typeof spocSummaryQuery>;
+  const where = await spocSliceSql(req, q);
+  const has = (col: string) => Prisma.raw(`COUNT(*) FILTER (WHERE btrim(coalesce(s."${col}", '')) <> '')::int`);
+  // designation: the free text as typed (trimmed); role: the SPOC's role-category pick-list value
+  const [key, label, join] =
+    q.groupBy === "role"
+      ? [Prisma.sql`coalesce(rl.id, '')`, Prisma.sql`coalesce(rl.label, '')`, Prisma.sql`LEFT JOIN "Lookup" rl ON rl.id = s."roleCategoryId"`]
+      : [Prisma.sql`btrim(coalesce(s.designation, ''))`, Prisma.sql`btrim(coalesce(s.designation, ''))`, Prisma.empty];
+
+  const [rows, totals] = await Promise.all([
+    prisma.$queryRaw<SummaryRow[]>`
+      SELECT ${key} AS group_value, ${label} AS group_label, COUNT(*)::int AS total, COUNT(DISTINCT s."clientId")::int AS clients,
+        ${has("email")} AS has_email, ${has("phone")} AS has_mobile, ${has("linkedinUrl")} AS has_linkedin
+      FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" ${join}
+      WHERE ${where}
+      GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT ${q.limit}`,
+    prisma.$queryRaw<(Omit<SummaryRow, "group_value" | "group_label"> & { groups: number })[]>`
+      SELECT COUNT(*)::int AS total, COUNT(DISTINCT s."clientId")::int AS clients,
+        ${has("email")} AS has_email, ${has("phone")} AS has_mobile, ${has("linkedinUrl")} AS has_linkedin,
+        COUNT(DISTINCT ${key})::int AS groups
+      FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" ${join}
+      WHERE ${where}`,
+  ]);
+  const shape = (r: Omit<SummaryRow, "group_value" | "group_label">) => ({
+    total: r.total,
+    clients: r.clients,
+    hasEmail: r.has_email,
+    noEmail: r.total - r.has_email,
+    hasMobile: r.has_mobile,
+    noMobile: r.total - r.has_mobile,
+    hasLinkedin: r.has_linkedin,
+    noLinkedin: r.total - r.has_linkedin,
+  });
+  const t = totals[0] ?? { total: 0, clients: 0, has_email: 0, has_mobile: 0, has_linkedin: 0, groups: 0 };
+  res.json({
+    success: true,
+    data: {
+      groupBy: q.groupBy,
+      groupCount: t.groups,
+      truncated: t.groups > rows.length,
+      groups: rows.map((r) => ({ value: r.group_value, label: r.group_label || "N/A", ...shape(r) })),
+      totals: shape(t),
+    },
+  });
 };

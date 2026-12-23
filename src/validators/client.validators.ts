@@ -179,6 +179,8 @@ export const listClientsQuery = z.object({
   assignedById: ids,
   // data gaps (all picked must be missing) / pipeline coverage
   missing: csv(z.enum(CLIENT_GAPS)),
+  // CASPA Category Report "Clients (with SPOC)": at least one active SPOC
+  hasSpocs: z.enum(["yes"]).optional(),
   pipeline: z.enum(["never", "run", "failed"]).optional(),
   // a DONE run of every picked step / no DONE run of any picked step
   stepsDone: csv(z.enum(STEP_KEYS)),
@@ -396,10 +398,31 @@ export const assignSpocBody = z.object({
   reason: optionalText(500),
 });
 
+/** CASPA's SPOC distance buckets (B2I_RANGE_SETS.spoc_distance), km, lo inclusive */
+export const DISTANCE_BUCKETS = [
+  { key: "0-10", label: "0-10 km", lo: 0, hi: 10 },
+  { key: "10-20", label: "10-20 km", lo: 10, hi: 20 },
+  { key: "20-30", label: "20-30 km", lo: 20, hi: 30 },
+  { key: "30-40", label: "30-40 km", lo: 30, hi: 40 },
+  { key: "40-50", label: "40-50 km", lo: 40, hi: 50 },
+  { key: "50-100", label: "50-100 km", lo: 50, hi: 100 },
+  { key: "100-200", label: "100-200 km", lo: 100, hi: 200 },
+  { key: "200-300", label: "200-300 km", lo: 200, hi: 300 },
+  { key: "300+", label: "300+ km", lo: 300, hi: null },
+] as const;
+const DISTANCE_KEYS = DISTANCE_BUCKETS.map((b) => b.key) as unknown as ["0-10", ...string[]];
+
 export const listSpocsQuery = z.object({
   search: z.string().trim().optional(),
   clientId: z.string().uuid().optional(),
   handlerId: csvIds,
+  // CASPA f_assigned_sales: the SPOC's client is assigned (now) to one of these people
+  assignedTo: csvIds,
+  // CASPA "Modified" quick filter (mod_from / mod_to) on the SPOC's last update, IST days
+  modFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  modTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  // CASPA call_status filter (Call Priority outcome); NONE = never called
+  callStatus: csv(z.string().trim().min(1)),
   // "me" = I handle them, "team" = me + everyone reporting to me (phone app)
   handledBy: z.enum(["me", "team"]).optional(),
   businessUnitId: csvIds,
@@ -422,13 +445,93 @@ export const listSpocsQuery = z.object({
   missing: csv(z.enum(SPOC_GAPS)),
   has: csv(z.enum(SPOC_HAS)),
   // lead funnel (MQL / SQL / Call Priority)
-  leadStage: csv(z.enum(["NONE", "MQL", "SQL"])),
+  leadStage: csv(z.enum(["NONE", "PRE_MQL", "MQL", "SQL"])),
   callPriority: z
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
+  // CASPA's segment tabs: All (absent) / IT / Non-IT / Implementor / Donor
+  segment: z.enum(["it", "nonit", "itexp", "impl", "donor"]).optional(),
+  // an explicit list, handed over from the workspace's ticked rows
+  ids: csvIds,
+  // CASPA's "Client / SPOC IDs" upload (id_upload): a saved SpocIdList of the asker's
+  idset: z.string().uuid().optional(),
+  // ── the filter panel (CASPA's `f_*` set) ──
+  // the two mini charts beside the cards drill down through the first two
+  state: csv(z.string().trim().min(1)),
+  clientCategoryId: csvIds,
+  district: csv(z.string().trim().min(1)),
+  city: csv(z.string().trim().min(1)),
+  pincode: csv(z.string().trim().min(1)),
+  seniority: csv(z.string().trim().min(1)),
+  designation: z.string().trim().max(120).optional(),
+  // on the SPOC
+  roleCategoryId: csvIds,
+  decisionAuthorityId: csvIds,
+  orgTypeId: csvIds,
+  revenueBandId: csvIds,
+  sourceId: csvIds,
+  // on the SPOC's client
+  industryId: csvIds,
+  employeeSizeId: csvIds,
+  groupName: z.string().trim().max(120).optional(),
+  listed: z.enum(["yes", "no"]).optional(),
+  csrFy: csv(z.string().trim().min(1)),
+  // CASPA's Worked / Programmes / WhatsApp chip rows, as filters on the roster.
+  // "worked" = somebody has touched this SPOC: a task, a note, a logged call or any activity.
+  // yes/no = the SPOC; cyes/cno = its client has / has no worked SPOC (CASPA cworked / cnotworked)
+  worked: z.enum(["yes", "no", "cyes", "cno"]).optional(),
+  wa: z.enum(["sent", "not"]).optional(),
+  // CASPA breakdown drills: Camp S = put in an email campaign, WA = a WhatsApp went out
+  reached: csv(z.enum(["mailed", "whatsapp"])),
+  // CASPA tbl_csr.csr_category band ("N/A" = none)
+  csrCategory: csv(z.string().trim().min(1)),
+  // ── CASPA's client-side filters (f_state … f_tg_*), see controller/spocClientFilters.ts ──
+  // the client's primary address (CASPA keeps one address per client)
+  cState: csv(z.string().trim().min(1)),
+  cDistrict: csv(z.string().trim().min(1)),
+  cPincode: csv(z.string().trim().min(1)),
+  cCountry: csv(z.string().trim().min(1)),
+  // tbl_csr attributes; the csv-valued ones match any one of their parts
+  region: csv(z.string().trim().min(1)),
+  internshipType: csv(z.string().trim().min(1)),
+  technologyType: csv(z.string().trim().min(1)),
+  subCategory: csv(z.string().trim().min(1)),
+  sector: csv(z.string().trim().min(1)),
+  subSector: csv(z.string().trim().min(1)),
+  implementingState: csv(z.string().trim().min(1)),
+  yrIn: csv(z.string().trim().regex(/^\d{4}$/)),
+  // the SPOC's distance from our nearest office, CASPA's km buckets
+  distance: csv(z.enum(DISTANCE_KEYS)),
+  // technographics: "ERP:SAP" = the client's ERP entry mentions SAP. Same code ORs, codes AND.
+  tech: csv(z.string().trim().regex(/^[A-Z_]+:.+$/)),
+  // CASPA f_spoc_designation: exact designations (any case) and/or "__priority__", the P1–P4
+  // pattern. A designation can hold commas, so the browser sends its commas as %2C.
+  desig: z
+    .preprocess(
+      (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(",").filter(Boolean) : v),
+      z.array(z.string().trim().min(1).max(300).transform((d) => d.replace(/%2C/gi, ","))).max(200),
+    )
+    .optional(),
+  // CASPA's WhatsApp filter (wa_st / wa_m / wa_df / wa_dt): status, one message (a WaProgramme id,
+  // or "c:<campaign id>" for a campaign with no programme), sent between these India days
+  waSt: z.enum(["notsent", "sent", "delivered", "read", "replied", "failed"]).optional(),
+  waM: z.string().trim().regex(/^(c:)?[0-9a-f-]{36}$/i).optional(),
+  waDf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  waDt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  // CASPA Mail Status (E2): fresh = never in an email campaign; s0…s5 = RECEIVED First Contact /
+  // Follow-up 1–5 or later (CASPA ?reach=1). Only SPOCs with a usable email take part.
+  mailStage: z.enum(["fresh", "s0", "s1", "s2", "s3", "s4", "s5"]).optional(),
+  // CASPA's "Programs (clients)" chips: ?prog=skilling:has&prog=placement:no — one state per programme,
+  // read off the client's Skilling Programs / Placement Execution lists
+  prog: csv(z.enum(["skilling:has", "skilling:no", "placement:has", "placement:no"])),
   // people sharing an address with somebody else — CASPA's "Duplicate email" chip
   duplicateEmail: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
+  // SL3: people sharing a mobile number (last 10 digits) with another SPOC row
+  duplicateMobile: z
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
@@ -437,7 +540,14 @@ export const listSpocsQuery = z.object({
     .transform((v) => v === "true")
     .default(true),
   ...paginationQuery,
-  sortBy: z.enum(["firstName", "createdAt", "updatedAt", "validationScore"]).catch("createdAt"),
+  // every column the workspace grid shows, so a header click sorts the whole set
+  // rather than just the page. An unknown key from an old link falls back, not 400s.
+  sortBy: z
+    .enum([
+      "firstName", "designation", "email", "phone", "state", "leadStage",
+      "clientName", "createdAt", "updatedAt", "validationScore",
+    ])
+    .catch("createdAt"),
   sortDir: z.enum(["asc", "desc"]).catch("desc"),
 });
 

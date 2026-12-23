@@ -1,0 +1,168 @@
+// File: spocFacet.controller.ts
+// Path: src/controller/spocFacet.controller.ts
+//
+// GET /spocs/facet?key=<filter>&<every other workspace filter>
+//
+// CASPA's filter_options (L11685): the values one dropdown can offer, with SPOC counts, under all
+// the OTHER filters already set. The dropdown's own filter is left out, so ticking a second state
+// never hides the first. The panel asks when a dropdown opens, not up front.
+
+import { Request, Response } from "express";
+import { z } from "zod";
+import prisma from "@/utils/prisma/client";
+import { spocListWhere } from "@/controller/spoc.controller";
+import { DES_PRIORITY_TOKEN, TOKEN_COLS, desigLineFor, priorityDesignationWhere, tokens } from "@/controller/spocClientFilters";
+import { DISTANCE_BUCKETS, listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
+
+/** fields on the SPOC row itself: one GROUP BY */
+const SPOC_FIELDS = [
+  "state", "district", "city", "pincode", "seniority",
+  "salesStatusId", "sourceId", "roleCategoryId", "decisionAuthorityId", "orgTypeId", "revenueBandId", "handlerId",
+] as const;
+/** fields on the SPOC's client: counted per client, then summed */
+const CLIENT_FIELDS = {
+  cState: ["loc", "state"],
+  cDistrict: ["loc", "district"],
+  cPincode: ["loc", "pincode"],
+  cCountry: ["loc", "country"],
+  region: ["csr", "region"],
+  internshipType: ["csr", "internshipType"],
+  technologyType: ["csr", "technologyType"],
+  sector: ["csr", "sector"],
+  subSector: ["csr", "subSector"],
+  implementingState: ["csr", "implementingState"],
+  csrFy: ["csr", "latestFy"],
+  csrCategory: ["csr", "caspaCsrCategory"],
+  subCategory: ["co", "subCategory"],
+  yrIn: ["co", "yearOfIncorporation"],
+  industryId: ["co", "industryId"],
+  clientCategoryId: ["co", "categoryId"],
+  employeeSizeId: ["co", "employeeSizeId"],
+} as const;
+type ClientKey = keyof typeof CLIENT_FIELDS;
+const isSpocField = (k: string): k is (typeof SPOC_FIELDS)[number] => (SPOC_FIELDS as readonly string[]).includes(k);
+const isClientField = (k: string): k is ClientKey => k in CLIENT_FIELDS;
+
+export const facetQuery = listSpocsQuery.extend({
+  key: z
+    .string()
+    .trim()
+    .refine((k) => isSpocField(k) || isClientField(k) || k === "distance" || k === "desig" || /^tech:[A-Z_]+$/.test(k), "Unknown filter"),
+});
+
+const LIMIT = 300;
+/** the select keys are dynamic, so Prisma cannot type the rows; read them back by name */
+const pick = (t: Record<string, unknown>[], col: string) => t.map((r) => ({ clientId: String(r.clientId), v: r[col] }));
+const CHUNK = 5000;
+
+/** [value, spocCount] sorted commonest first */
+const ranked = (m: Map<string, number>, limit = LIMIT) =>
+  [...m.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([value, count]) => ({ value, label: value, count }));
+
+export const spocFacet = async (req: Request, res: Response) => {
+  const { key, ...rest } = req.validatedQuery as ListSpocsQuery & { key: string };
+  const q = { ...rest } as ListSpocsQuery & Record<string, unknown>;
+
+  // leave this dropdown's own filter out
+  const techCode = key.startsWith("tech:") ? key.slice(5) : null;
+  if (techCode) q.tech = (q.tech ?? []).filter((t) => !t.startsWith(`${techCode}:`));
+  else delete q[key];
+  const where = await spocListWhere(req, q);
+
+  const counts = new Map<string, number>();
+  // csv parts and technographics match case-insensitively, so "CSR-New" and "CSR-NEW" are one
+  // choice (the first spelling seen names it); exact-match fields keep their spellings apart
+  const fold = techCode !== null || key in TOKEN_COLS || key === "desig";
+  const named = new Map<string, string>();
+  const add = (v: unknown, n: number) => {
+    if (v === null || v === undefined) return;
+    let s = String(v).replace(/\s+/g, " ").trim();
+    if (!s) return;
+    if (fold) {
+      const k = s.toLowerCase();
+      if (!named.has(k)) named.set(k, s);
+      s = named.get(k)!;
+    }
+    counts.set(s, (counts.get(s) ?? 0) + n);
+  };
+
+  if (key === "desig") {
+    // every designation in use (people search this list, so it is long), the ★ priority
+    // choice on top with the SPOCs it covers — CASPA's desPrioDecorate
+    const [rows, prio] = await Promise.all([
+      prisma.clientSpoc.groupBy({ by: ["designation"], where, _count: { _all: true } }),
+      desigLineFor(q.serviceLineId).then(priorityDesignationWhere).then((p) => prisma.clientSpoc.count({ where: { AND: [where, p] } })),
+    ]);
+    for (const r of rows) add(r.designation, r._count._all);
+    const data = [
+      { value: DES_PRIORITY_TOKEN, label: "★ Priority designations (P1–P4)", count: prio },
+      ...ranked(counts, 3000),
+    ];
+    return res.json({ success: true, data });
+  } else if (isSpocField(key)) {
+    const rows = await prisma.clientSpoc.groupBy({ by: [key], where, _count: { _all: true } });
+    for (const r of rows) add((r as Record<string, unknown>)[key], r._count._all);
+  } else if (key === "distance") {
+    const rows = await prisma.clientSpoc.groupBy({ by: ["distanceKm"], where: { AND: [where, { distanceKm: { not: null } }] }, _count: { _all: true } });
+    for (const r of rows) {
+      const d = Number(r.distanceKm);
+      const b = DISTANCE_BUCKETS.find((x) => d >= x.lo && (x.hi === null || d < x.hi));
+      if (b) add(b.key, r._count._all);
+    }
+    // CASPA's bucket order, not commonest-first: it is a scale
+    const data = DISTANCE_BUCKETS.map((b) => ({ value: b.key, label: b.label, count: counts.get(b.key) ?? 0 }));
+    return res.json({ success: true, data });
+  } else {
+    // per client, then summed: a client attribute counts every SPOC of that client
+    const perClient = await prisma.clientSpoc.groupBy({ by: ["clientId"], where, _count: { _all: true } });
+    const n = new Map(perClient.map((r) => [r.clientId, r._count._all]));
+    const ids = [...n.keys()];
+    const split = fold;
+
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      let rows: { clientId: string; v: unknown }[] = [];
+      if (techCode) {
+        const t = await prisma.clientTechnology.findMany({
+          where: { clientId: { in: chunk }, category: { code: techCode } },
+          select: { clientId: true, details: true },
+        });
+        rows = t.map((r) => ({ clientId: r.clientId, v: r.details }));
+      } else if (isClientField(key)) {
+        const [src, col] = CLIENT_FIELDS[key];
+        if (src === "loc") {
+          const t = await prisma.clientLocation.findMany({
+            where: { clientId: { in: chunk }, isPrimary: true, [col]: { not: null } },
+            select: { clientId: true, [col]: true },
+          });
+          rows = pick(t as unknown as Record<string, unknown>[], col);
+        } else if (src === "csr") {
+          const t = await prisma.clientCsr.findMany({
+            where: { clientId: { in: chunk }, [col]: { not: null } },
+            select: { clientId: true, [col]: true },
+          });
+          rows = pick(t as unknown as Record<string, unknown>[], col);
+        } else {
+          const t = await prisma.clientCompany.findMany({
+            where: { clientId: { in: chunk }, [col]: { not: null } },
+            select: { clientId: true, [col]: true },
+          });
+          rows = pick(t as unknown as Record<string, unknown>[], col);
+        }
+      }
+      for (const r of rows) {
+        const c = n.get(r.clientId) ?? 0;
+        if (split) for (const part of new Set(tokens(String(r.v ?? "")))) add(part, c);
+        else add(r.v, c);
+      }
+    }
+  }
+
+  // technographic entries carry CASPA's junk ("Not Found") — those are not choices
+  if (techCode) for (const k of [...counts.keys()]) if (/^(not found|na|n\/a|none|nil|-)$/i.test(k)) counts.delete(k);
+  res.json({ success: true, data: ranked(counts) });
+};
+

@@ -1,7 +1,9 @@
 // File: client.routes.ts
 // Path: src/routes/client.routes.ts
 
+import { clientHistory, journeyQuery } from "@/controller/journey.controller";
 import { Router } from "express";
+import { clientProgrammes, programmeClients, programmeClientsQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
 import { authorize, requireSuperAdmin } from "@/middleware/authorize";
 import { validate, idParams } from "@/validators/validator";
@@ -99,6 +101,7 @@ import {
   saveMeeting,
   uploadMeetingFile,
 } from "@/controller/meeting.controller";
+import { clientCampaigns } from "@/controller/lead.controller";
 
 const router = Router();
 const read = authorize("clients.read");
@@ -122,6 +125,10 @@ router.patch(
 router.post("/assign", authorize("clients.assign"), validate.body(bulkAssignBody), bulkAssignClients);
 // the 3D office map — before /:id so "map" isn't read as an id
 router.get("/map", read, getClientMap);
+// CASPA program_clients: CSR-list clients with / without Skilling or Placement (CSV for admins)
+router.get("/programmes", read, validate.query(programmeClientsQuery), programmeClients);
+// CASPA client_programs: one client's Skilling Programs + Placement Execution
+router.get("/:id/programmes", read, validate.params(idParams), clientProgrammes);
 // the nested data behind an export (extra sheets) — read-only
 // exports are for the super admin only
 router.post("/export-details", read, requireSuperAdmin, getExportDetails);
@@ -144,6 +151,10 @@ router.get("/:id", read, validate.params(idParams), getClientById);
 // my key-account star — a personal mark, so seeing the client is enough
 router.post("/:id/key-account", read, validate.params(idParams), toggleClientKeyAccount);
 router.get("/:id/assignments", read, validate.params(idParams), listClientAssignments);
+// CASPA client_campaigns / client_wa: every email + WhatsApp campaign that reached this client's SPOCs
+router.get("/:id/campaigns", authorize("spocs.read"), validate.params(idParams), clientCampaigns);
+// CASPA "Client & SPOC history": one timeline of everything, every SPOC of the client
+router.get("/:id/history", authorize("spocs.read"), validate.params(idParams), validate.query(journeyQuery), clientHistory);
 router.put(
   "/:id/assignments",
   authorize("clients.assign"),

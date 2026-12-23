@@ -25,6 +25,7 @@ import prisma from "@/utils/prisma/client";
 import { ApiError, notFound } from "@/utils/httpError";
 import { runInTenant } from "@/utils/prisma/tenant";
 import { audienceWhere } from "@/controller/campaign.controller";
+import { followUpStops, type StopReason } from "@/services/followUpStop.service";
 
 /** fill {{firstName}} / {{lastName}} / {{client}} in a template */
 const merge = (tpl: string, r: { firstName: string; lastName: string | null; clientName: string }) =>
@@ -46,20 +47,40 @@ export const svcAudience = async (req: Request, res: Response) => {
     where: { id },
     select: {
       id: true, tenantId: true, channel: true, status: true, audience: true,
-      createdById: true, skipAlreadyCampaigned: true,
+      createdById: true, skipAlreadyCampaigned: true, createdAt: true,
+      approval: { select: { id: true } },
       messages: { where: { stage }, select: { subject: true, body: true } },
+      // WhatsApp: the approved template; the provider needs its approved NAME + variables, not text
+      waProgramme: { select: { imageUrl: true } },
+      waTemplate: {
+        select: {
+          headerType: true,
+          copies: { where: { status: "approved" }, select: { provider: true, templateName: true, capacity: true, used: true } },
+        },
+      },
     },
   });
   if (!campaign) throw notFound("Campaign");
   if (!["SCHEDULED", "RUNNING", "DRAFT"].includes(campaign.status))
     throw ApiError(409, `Campaign is ${campaign.status}`, "NOT_SENDABLE");
-  const message = campaign.messages[0];
-  if (!message) throw ApiError(404, `This campaign has no ${stage} message`, "NO_MESSAGE");
+  // the campaign's own text for this stage; Create & Assign (E4) personalised campaigns have none —
+  // each recipient carries its mails (FRESH row: subject/body + stageContent for the follow-ups)
+  const message = campaign.messages[0] ?? null;
 
   const data = await runInTenant(campaign.tenantId, async () => {
+    // ✅ under approval (E10): only the SPOCs every level approved — the list was fixed when it was submitted
+    const approved = campaign.approval
+      ? (
+          await prisma.campaignApprovalSpoc.findMany({
+            where: { approvalId: campaign.approval.id, status: "approved" },
+            select: { spocId: true },
+          })
+        ).map((x) => x.spocId)
+      : null;
+
     // CASPA's duplicate guard: skip anyone this campaign's creator has already written to
     let alreadyDone: string[] = [];
-    if (campaign.skipAlreadyCampaigned) {
+    if (campaign.skipAlreadyCampaigned && !approved) {
       const prior = await prisma.campaignRecipient.findMany({
         where: {
           campaign: { createdById: campaign.createdById, id: { not: campaign.id } },
@@ -72,12 +93,14 @@ export const svcAudience = async (req: Request, res: Response) => {
       alreadyDone = prior.map((r) => r.spocId);
     }
 
-    const spocs = await prisma.clientSpoc.findMany({
+    const found = await prisma.clientSpoc.findMany({
       where: {
-        AND: [
-          audienceWhere(campaign.audience as Record<string, unknown>, campaign.channel),
-          ...(alreadyDone.length ? [{ id: { notIn: alreadyDone } }] : []),
-        ],
+        AND: approved
+          ? [{ id: { in: approved } }]
+          : [
+              audienceWhere(campaign.audience as Record<string, unknown>, campaign.channel),
+              ...(alreadyDone.length ? [{ id: { notIn: alreadyDone } }] : []),
+            ],
       },
       select: {
         id: true,
@@ -91,33 +114,81 @@ export const svcAudience = async (req: Request, res: Response) => {
       take: 5000,
     });
 
+    // BG14: a follow-up never goes to a SPOC who booked a meeting, replied, unsubscribed or bounced
+    let stops = new Map<string, StopReason>();
+    if (stage !== "FRESH") {
+      const waiting = await prisma.campaignRecipient.findMany({
+        where: { campaignId: campaign.id, stage, status: "PENDING" },
+        select: { spocId: true },
+      });
+      stops = await followUpStops(campaign.id, campaign.createdAt, [...new Set([...found.map((s) => s.id), ...waiting.map((w) => w.spocId)])]);
+    }
+    const spocs = found.filter((s) => !stops.has(s.id));
+
     // materialise them as recipients once (unique on campaign+spoc), so a second pull is safe
+    // a follow-up row takes the FRESH row's sender and, when written up front (E4), its own text
+    const fresh =
+      stage === "FRESH" || !spocs.length
+        ? new Map<string, { senderEmail: string | null; stageContent: Prisma.JsonValue }>()
+        : new Map(
+            (
+              await prisma.campaignRecipient.findMany({
+                where: { campaignId: campaign.id, stage: "FRESH", spocId: { in: spocs.map((s) => s.id) } },
+                select: { spocId: true, senderEmail: true, stageContent: true },
+              })
+            ).map((r) => [r.spocId, r]),
+          );
     if (spocs.length)
       await prisma.campaignRecipient.createMany({
-        data: spocs.map((s) => ({
-          campaignId: campaign.id,
-          spocId: s.id,
-          clientId: s.clientId,
-          stage,
-          email: s.email,
-          phone: s.phone,
-          status: "PENDING" as const,
-        })),
+        data: spocs.map((s) => {
+          const f = fresh.get(s.id);
+          const own = (f?.stageContent as Record<string, { subject?: string | null; body?: string }> | null)?.[stage];
+          return {
+            campaignId: campaign.id,
+            spocId: s.id,
+            clientId: s.clientId,
+            stage,
+            email: s.email,
+            phone: s.phone,
+            status: "PENDING" as const,
+            senderEmail: f?.senderEmail ?? null,
+            subject: own?.subject ?? null,
+            body: own?.body ?? null,
+          };
+        }),
         skipDuplicates: true,
       });
 
     // only hand n8n the ones not already sent
     const recipients = await prisma.campaignRecipient.findMany({
-      where: { campaignId: campaign.id, stage, status: "PENDING" },
+      where: {
+        campaignId: campaign.id, stage, status: "PENDING",
+        // BG21: a fresh mail rejected in review is not sent
+        ...(stage === "FRESH" && { OR: [{ fmReviewStatus: null }, { fmReviewStatus: { not: "rejected" } }] }),
+        AND: [...(approved ? [{ spocId: { in: approved } }] : []), ...(stops.size ? [{ spocId: { notIn: [...stops.keys()] } }] : [])],
+      },
       select: {
         id: true,
         email: true,
         phone: true,
-        spoc: { select: { firstName: true, lastName: true, client: { select: { name: true } } } },
+        senderEmail: true,
+        subject: true,
+        body: true,
+        spoc: { select: { firstName: true, lastName: true, designation: true, client: { select: { name: true } } } },
       },
     });
 
-    return recipients.map((r) => {
+    // the copy with the most room left (CASPA rotates copies; each is good for `capacity` sends)
+    const copy = campaign.waTemplate?.copies
+      .filter((c) => c.used < c.capacity)
+      .sort((a, b) => b.capacity - b.used - (a.capacity - a.used))[0];
+
+    // a recipient with no text of its own and no campaign text for this stage has nothing to send
+    const sendable = recipients.filter((r) => r.body || message);
+    if (recipients.length && !sendable.length) throw ApiError(404, `This campaign has no ${stage} message`, "NO_MESSAGE");
+    const stopped = { meeting: 0, replied: 0 };
+    for (const why of stops.values()) stopped[why]++;
+    return { stopped, list: sendable.map((r) => {
       const who = {
         firstName: r.spoc.firstName,
         lastName: r.spoc.lastName,
@@ -126,15 +197,29 @@ export const svcAudience = async (req: Request, res: Response) => {
       return {
         recipientId: r.id,
         to: campaign.channel === "WHATSAPP" ? r.phone : r.email,
-        subject: message.subject ? merge(message.subject, who) : null,
-        body: merge(message.body, who),
+        // E4: the mailbox Create & Assign picked for this SPOC (null = n8n's default sender)
+        from: r.senderEmail,
+        subject: r.body ? r.subject : message?.subject ? merge(message.subject, who) : null,
+        body: r.body ? r.body : merge(message!.body, who),
+        // WhatsApp template send: {{1}} name · {{2}} designation · {{3}} organisation (CASPA template_vars)
+        ...(campaign.channel === "WHATSAPP" && campaign.waTemplate && {
+          template: copy
+            ? {
+                name: copy.templateName,
+                provider: copy.provider,
+                vars: { "1": r.spoc.firstName, "2": r.spoc.designation ?? "", "3": r.spoc.client.name },
+                headerImageUrl: campaign.waTemplate.headerType === "image" ? (campaign.waProgramme?.imageUrl ?? null) : null,
+              }
+            : null,
+        }),
       };
-    });
+    }) };
   });
 
   res.json({
     success: true,
-    data: { channel: campaign.channel, stage, count: data.length, recipients: data },
+    // stopped (BG14): SPOCs left out of this follow-up because they booked a meeting / replied
+    data: { channel: campaign.channel, stage, count: data.list.length, stopped: data.stopped, recipients: data.list },
   });
 };
 
@@ -260,4 +345,30 @@ export const svcWebhook = async (req: Request, res: Response) => {
   }
 
   res.json({ success: true, data: { applied, unmatched } });
+};
+
+// ── 0. GET /svc/campaigns/due  (n8n asks what to send: scheduled, due, with someone still pending)
+export const svcDue = async (_req: Request, res: Response) => {
+  const now = new Date();
+  const rows = await prisma.campaign.findMany({
+    where: {
+      status: { in: ["SCHEDULED", "RUNNING"] },
+      OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
+    },
+    select: {
+      id: true, campaignNo: true, name: true, channel: true, status: true, scheduledAt: true, tenantId: true,
+      waTemplateId: true,
+      _count: { select: { recipients: { where: { status: "PENDING" } } } },
+    },
+    orderBy: { scheduledAt: "asc" },
+    take: 200,
+  });
+  res.json({
+    success: true,
+    data: rows.map((r) => ({
+      id: r.id, campaignNo: r.campaignNo, name: r.name, channel: r.channel, status: r.status, scheduledAt: r.scheduledAt,
+      templateSend: !!r.waTemplateId,
+      pending: r._count.recipients,
+    })),
+  });
 };

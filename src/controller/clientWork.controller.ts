@@ -246,7 +246,7 @@ export const logClientInteraction = async (req: Request, res: Response) => {
   const row = await prisma.$transaction(async (tx) => {
     // the SPOC's "connected call" mark follows the latest call
     if (body.channel === "CALL" && body.connected !== undefined && body.spocId) {
-      await tx.clientSpoc.update({ where: { id: body.spocId }, data: { callConnected: body.connected } });
+      await tx.clientSpoc.update({ where: { id: body.spocId }, data: { callConnected: body.connected, workedAt: new Date() } });
     }
     return logClientActivity(tx, {
       clientId: id,

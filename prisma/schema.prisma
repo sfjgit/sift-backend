@@ -148,6 +148,33 @@ enum ClientActivityType {
   INTERACTION_LOGGED
 }
 
+/// The 15 outcomes CASPA validated server-side in b2ispoc_callStatuses().
+enum CallStatus {
+  NO_ANSWER
+  BUSY
+  SWITCHED_OFF
+  WRONG_NUMBER
+  NUMBER_NOT_AVAILABLE
+  CONNECTED_NOT_RELEVANT
+  CONNECTED_ASK_TO_CALL_LATER // requires followUpAt
+  CONNECTED_INTERESTED
+  CONNECTED_MEETING_REQUESTED // requires followUpAt
+  MEETING_FIXED
+  EMAIL_PROPOSAL_REQUESTED
+  FOLLOW_UP_REQUIRED // requires followUpAt
+  NOT_INTERESTED
+  REFERRED_TO_ANOTHER_SPOC
+  DATA_CORRECTION_REQUIRED
+}
+
+/// Where the call was logged from.
+enum CallEventSource {
+  MANUAL
+  CALL_PRIORITY
+  IMPORT
+  API
+}
+
 // Outreach is sent by people from their own mailbox; the CRM tracks it.
 // DRAFT (written by the pipeline) → REVIEWED (checked by a person) → SENT
 // (at least one mail marked sent) → REPLIED | NO_REPLY | BOUNCED.
@@ -165,9 +192,15 @@ enum OutreachStatus {
 // n8n (Chetan) RUNS campaigns; it is not the source of truth. We hold the campaign, expose the
 // audience for n8n to send, and ingest the PROVIDER's webhooks (delivered / opened / replied).
 
-/// a SPOC's place in the funnel. NONE → MQL (marketing qualified) → SQL (sales qualified)
+/// a SPOC's place in the funnel, defined at the 14 Dec review:
+///   NONE     → not a lead
+///   PRE_MQL  → replied to a campaign (email / WhatsApp / call), not yet met
+///   MQL      → that reply became a scheduled meeting (marketing qualified)
+///   SQL      → the opportunity closed into a deal (sales qualified)
+/// Marked by hand for now; the same marks are where reply/meeting/deal automation will plug in.
 enum LeadStage {
   NONE
+  PRE_MQL
   MQL
   SQL
 }
@@ -293,28 +326,33 @@ model Tenant {
   maxUsers  Int? // null = no limit; counts active users
   settings  Json?
 
-  users         User[]
-  roles         Role[]
-  lookups       Lookup[]
-  businessUnits BusinessUnit[]
-  serviceLines  ServiceLine[]
-  departments   Department[]
-  designations  Designation[]
-  clients       Client[]
-  clientSpocs   ClientSpoc[]
-  stepRuns      StepRun[]
-  runQuotas     RunQuota[]
-  auditLogs     AuditLog[]
-  savedViews    SavedView[]
-  faqs          Faq[]
-  systemAlerts  SystemAlert[]
-  csrAgencies   CsrAgency[]
-  workTasks     WorkTask[]
+  users          User[]
+  roles          Role[]
+  lookups        Lookup[]
+  businessUnits  BusinessUnit[]
+  serviceLines   ServiceLine[]
+  departments    Department[]
+  designations   Designation[]
+  clients        Client[]
+  clientSpocs    ClientSpoc[]
+  stepRuns       StepRun[]
+  runQuotas      RunQuota[]
+  auditLogs      AuditLog[]
+  savedViews     SavedView[]
+  faqs           Faq[]
+  systemAlerts   SystemAlert[]
+  csrAgencies    CsrAgency[]
+  workTasks      WorkTask[]
+  spocCallEvents SpocCallEvent[]
 
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
   campaigns           Campaign[]
   weeklyReviews       WeeklyReview[]
+  deliveryTrackings   DeliveryTracking[]
+  replyAnswers        ReplyAnswer[]
+  waProgrammes        WaProgramme[]
+  preMqlEntries       PreMqlEntry[]
   spocReleaseRequests SpocReleaseRequest[]
   campaignTemplates   CampaignTemplate[]
 
@@ -401,6 +439,8 @@ model ServiceLine {
   clientSpocs ClientSpoc[]
   clients     ClientServiceLine[]
 
+  weeklyReviews WeeklyReview[]
+
   createdAt DateTime @default(now())
 
   @@unique([tenantId, name])
@@ -472,6 +512,7 @@ model User {
   isActive        Boolean @default(true)
 
   legacyCaspaId Int? // tbl_userdetails.id
+  caspaUserType Int? // tbl_userdetails.user_type (35 = developer). Drives CASPA's per-type page defaults only, never access.
 
   roleId String
   role   Role   @relation(fields: [roleId], references: [id])
@@ -549,11 +590,20 @@ model User {
   updatedAt                DateTime             @updatedAt
   campaignsCreated         Campaign[]           @relation("CampaignCreatedBy")
   spocLeadStageSet         ClientSpoc[]         @relation("SpocLeadStageBy")
+  spocCallStatusSet        ClientSpoc[]         @relation("SpocCallStatusBy")
+  spocCallEvents           SpocCallEvent[]      @relation("SpocCallEventBy")
   weeklyReviews            WeeklyReview[]       @relation("WeeklyReviewUser")
+  deliveryTrackings        DeliveryTracking[]   @relation("DeliveryTrackingUser")
+  deliveryTrackingsCreated DeliveryTracking[]   @relation("DeliveryTrackingCreatedBy")
+  replyAnswersHandled      ReplyAnswer[]        @relation("ReplyAnswerBy")
+  preMqlAdded              PreMqlEntry[]        @relation("PreMqlAddedBy")
+  preMqlSpocBy             PreMqlEntry[]        @relation("PreMqlSpocBy")
+  preMqlDeleted            PreMqlEntry[]        @relation("PreMqlDeletedBy")
   spocReleasesRaised       SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
   spocReleasesOwned        SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
   spocReleasesDecided      SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
   campaignTemplatesCreated CampaignTemplate[]   @relation("CampaignTemplateCreatedBy")
+  personalTemplatesCreated PersonalTemplate[]   @relation("PersonalTemplateCreatedBy")
 
   @@unique([tenantId, employeeId])
   @@unique([tenantId, legacyCaspaId])
@@ -735,6 +785,7 @@ model Client {
   govtNodalOf         ClientGovt[]               @relation("GovtNodalMinistry")
   notes               ClientNote[]
   activities          ClientActivity[]
+  spocCallEvents      SpocCallEvent[]
   documents           ClientDocument[]
   // CSR-only data lives in ClientCsr* tables; company facts (locations,
   // corporate figures, documents) are shared by every line of business
@@ -742,7 +793,9 @@ model Client {
   corporateFinancials ClientCorporateFinancial[]
   csrPrograms         ClientCsrProgram[]
   outreachPacks       OutreachPack[]
+  personalTemplates   PersonalTemplate[]
   stepRuns            StepRun[]
+  preMqlEntries       PreMqlEntry[]
   assignments         ClientAssignment[]
 
   createdAt DateTime @default(now())
@@ -780,6 +833,11 @@ model ClientKeyAccount {
   @@index([userId])
 }
 
+enum ClientAssignmentRole {
+  SALES
+  DEVELOPER
+}
+
 model ClientAssignment {
   id           String @id @default(uuid())
   clientId     String
@@ -790,8 +848,11 @@ model ClientAssignment {
   assignedBy   User   @relation("ClientAssignedBy", fields: [assignedById], references: [id])
 
   note       String?
-  assignedAt DateTime  @default(now())
+  assignedAt DateTime             @default(now())
   endedAt    DateTime?
+  /// CASPA: SALES = "Assigned Sales" (tbl_csr.assign_sales / assign_csr); DEVELOPER = assign_to (usertype 35,
+  /// finds the SPOCs). Both give access to the client; only SALES shows as Assigned Sales.
+  role       ClientAssignmentRole @default(SALES)
 
   @@index([clientId, endedAt])
   @@index([userId, endedAt])
@@ -978,6 +1039,23 @@ model ClientSpoc {
   callPriority   Boolean   @default(false)
   callPriorityAt DateTime?
 
+  // latest call outcome — denormalised from SpocCallEvent so the roster can
+  // filter/sort without a join (CASPA kept this as tbl_spoc_list.call_status
+  // alongside the s_call_history JSON blob; the blob is now SpocCallEvent)
+  callStatus       CallStatus?
+  callStatusAt     DateTime?
+  callStatusById   String?
+  callStatusBy     User?                    @relation("SpocCallStatusBy", fields: [callStatusById], references: [id])
+  lastCallAt       DateTime?
+  callEvents       SpocCallEvent[]
+  approvalStates   CampaignApprovalSpoc[]
+  waApprovalStates WaCampaignApprovalSpoc[]
+  /// When a person last worked this SPOC — CASPA's tbl_spoc_list.updated_at, which every edit, sales
+  /// status change, comment and call bumped. `updatedAt` cannot stand in: backfills and system jobs
+  /// touch it. Set by the SPOC edit, call log, connected mark, SPOC comment and lead stage change;
+  /// the SPOC Sales Review (C6) filters its dates on it.
+  workedAt         DateTime?
+
   campaignRecipients CampaignRecipient[]
   projectIds         String[]            @default([])
   projectSetById     String?
@@ -992,11 +1070,13 @@ model ClientSpoc {
   addedById String
   addedBy   User   @relation("SpocAddedBy", fields: [addedById], references: [id])
 
-  assignments   ClientSpocAssignment[]
-  activities    ClientActivity[]
-  contacts      PersonContact[]
-  outreachPacks OutreachPack[]
-  stepRuns      StepRun[]              @relation("StepRunSpoc")
+  assignments       ClientSpocAssignment[]
+  activities        ClientActivity[]
+  preMqlEntries     PreMqlEntry[]
+  contacts          PersonContact[]
+  outreachPacks     OutreachPack[]
+  personalTemplates PersonalTemplate[]
+  stepRuns          StepRun[]              @relation("StepRunSpoc")
 
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
@@ -1013,12 +1093,14 @@ model ClientSpoc {
   @@index([businessUnitId, serviceLineId])
   @@index([serviceLineId])
   @@index([salesStatusId])
+  @@index([workedAt])
   @@index([validationBand])
   @@index([approvalStatus])
   @@index([dataFlag])
   @@index([keyAccountUserId])
   @@index([tenantId, leadStage])
   @@index([tenantId, callPriority])
+  @@index([tenantId, callStatus])
   // SPOC + global search
   @@index([firstName(ops: raw("gin_trgm_ops"))], type: Gin)
   @@index([lastName(ops: raw("gin_trgm_ops"))], type: Gin)
@@ -1090,6 +1172,9 @@ model WorkTask {
   closedAt    DateTime?
   closedById  String?
   closedBy    User?     @relation("WorkTaskClosedBy", fields: [closedById], references: [id])
+
+  // set when this task was auto-created from a call follow-up promise
+  callFollowUp SpocCallEvent? @relation("CallFollowUp")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1233,6 +1318,52 @@ model ClientActivity {
 
   @@index([clientId, createdAt])
   @@index([spocId, createdAt])
+}
+
+/**
+ * One logged phone call against a SPOC.
+ * Replaces CASPA's `tbl_spoc_list.s_call_history` — a JSON text blob parsed in
+ * five separate places with a triple fallback and a "User #4399" → name regex.
+ * Companion blobs `s_comment` and `s_tasks` are already modelled as ClientNote
+ * and WorkTask respectively.
+ */
+model SpocCallEvent {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  spocId   String
+  spoc     ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  clientId String
+  client   Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  // prevStatus is null for the first call; CASPA skipped writing history when
+  // the status was re-picked unchanged, so a row here always means a change
+  // or a genuine new attempt
+  status     CallStatus
+  prevStatus CallStatus?
+
+  remarks String?
+
+  // what the caller promised. If set, a WorkTask is created and linked, so a
+  // follow-up can never exist only inside a call record.
+  followUpAt     DateTime?
+  followUpTaskId String?   @unique
+  followUpTask   WorkTask? @relation("CallFollowUp", fields: [followUpTaskId], references: [id], onDelete: SetNull)
+
+  source CallEventSource @default(MANUAL)
+
+  calledById String
+  calledBy   User   @relation("SpocCallEventBy", fields: [calledById], references: [id])
+
+  occurredAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([spocId, occurredAt])
+  @@index([clientId, occurredAt])
+  @@index([tenantId, status])
+  @@index([tenantId, calledById, occurredAt])
+  @@index([tenantId, followUpAt])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2221,9 +2352,24 @@ model ClientCsr {
   /// newest FY with a CSR spent figure + that figure — kept by csrSnapshot.service from ClientCsrFinancial
   latestFy          String?
   latestSpentRs     Decimal? @db.Decimal(16, 2)
-  updatedById       String?
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+
+  // CASPA tbl_csr columns its Summary shows, kept as CASPA wrote them (19 Dec 2026)
+  caspaBaseLocation  String?
+  caspaCsrCategory   String? // CASPA tbl_csr.csr_category band (">20 Lac <50 Lac"), its third breakdown card
+  authorisedCategory String? // CASPA "Authorised Category" (authorised_capital band, as text)
+  itExpenses         String? // CASPA "IT Expenses"
+  // CASPA tbl_csr client attributes behind the workspace filter pop-up (f_region … f_d_sub_sector)
+  region             String? // South / West / North / East / Central / Northeast
+  technologyType     String? // csv: "Cloud", "AI", "Cloud,AI"
+  internshipType     String? // "Apprenticeship"
+  implementingState  String? // csv of states, or "PAN India"
+  sector             String? // csv: "Education, Differently Abled, Livelihood"
+  subSector          String?
+  skillingPrograms   Json? // CASPA skilling_programs: [{program, fy, locations, budget, beneficiaries, …}]
+  placementPrograms  Json? // CASPA placement_execution, same shape
+  updatedById        String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   @@index([csrRoleId])
   @@index([csrEligible])
@@ -2390,13 +2536,22 @@ model Campaign {
 
   /// the template it was built from. The text is COPIED into messages below, so editing
   /// the template later never rewrites what a campaign already sent.
-  templateId String?
-  template   CampaignTemplate? @relation(fields: [templateId], references: [id])
+  templateId    String?
+  template      CampaignTemplate? @relation(fields: [templateId], references: [id])
+  /// WhatsApp: the approved programme + template it sends (CASPA wa_send_requests.programme_id)
+  waProgrammeId String?
+  waProgramme   WaProgramme?      @relation(fields: [waProgrammeId], references: [id])
+  waTemplateId  String?
+  waTemplate    WaTemplate?       @relation(fields: [waTemplateId], references: [id])
 
   /// skip anyone this campaign's creator has already campaigned (CASPA's duplicate guard)
   skipAlreadyCampaigned Boolean @default(true)
 
   scheduledAt     DateTime?
+  /// CASPA campaign_date / campaign_time (IST): the day the spacing rules (E4) count on. Imported
+  /// campaigns carry them from tbl_campaign_log; Create & Assign sets both.
+  campaignDate    DateTime? @db.Date
+  campaignTime    String?
   dispatchedAt    DateTime?
   dispatchedCount Int       @default(0)
 
@@ -2406,12 +2561,16 @@ model Campaign {
   /// one message per stage: Fresh + FU1..FU5, written together at creation
   messages   CampaignMessage[]
   recipients CampaignRecipient[]
+  approval   CampaignApproval?
+  /// WhatsApp campaigns scheduled from the hub (G2): their own 2-level approval (CASPA wa_campaign_approval)
+  waApproval WaCampaignApproval?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([tenantId, status])
   @@index([tenantId, channel])
+  @@index([tenantId, campaignDate])
 }
 
 /// a campaign's text for one stage. A campaign holds up to six of these.
@@ -2437,6 +2596,14 @@ model CampaignTemplate {
   channel  CampaignChannel @default(EMAIL)
   isActive Boolean         @default(true)
 
+  // CASPA email_templates: which campaigns may pick it (blank = any)
+  serviceLine      String? // CSR / KaaS / TaaS
+  businessUnit     String? // CSR (= Enterprise) / B2B / B2G / B2I
+  category         String? // CASPA template code: CSR_1, TaaS02, Webinar …
+  designationGroup String?
+  priority         Int     @default(0)
+  legacyCaspaId    Int?
+
   createdById String
   createdBy   User   @relation("CampaignTemplateCreatedBy", fields: [createdById], references: [id])
 
@@ -2447,7 +2614,58 @@ model CampaignTemplate {
   updatedAt DateTime @updatedAt
 
   @@unique([tenantId, name])
+  @@unique([tenantId, legacyCaspaId])
   @@index([tenantId, isActive])
+}
+
+/// CASPA tbl_spoc_ptpl_store (the Campaigns "Templates" tab): the personalised mails written for one SPOC —
+/// First Contact + follow-ups — kept so the same SPOC is never written (and paid for) twice.
+/// One live row per SPOC + category: writing it again replaces the text.
+model PersonalTemplate {
+  id       String     @id @default(uuid())
+  spocId   String
+  spoc     ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  clientId String
+  client   Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  /// service line the mails were written for: CSR | KaaS | TaaS
+  category     String
+  model        String?
+  /// the writer's angle / priority note
+  angle        String?
+  /// "check before sending" warnings
+  flags        String[]
+  /// written by Auto-Campaign (CASPA flag "Auto-Campaign")
+  auto         Boolean  @default(false)
+  /// [{ stage: FRESH|FU1..FU5, subject, body }]
+  stages       Json
+  /// stages[FRESH].subject — how a campaign mail is matched back to this template ("assigned")
+  firstSubject String?
+  costUsd      Decimal  @default(0) @db.Decimal(10, 4)
+
+  createdById String?
+  createdBy   User?   @relation("PersonalTemplateCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  legacyCaspaId Int?     @unique // tbl_spoc_ptpl_store.id
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([spocId, category])
+  @@index([updatedAt])
+  @@index([createdById])
+  @@index([clientId])
+}
+
+/// what "Delete old" removed — CASPA copies to tbl_spoc_ptpl_store_bak_* before deleting
+model PersonalTemplateBackup {
+  id           String   @id @default(uuid())
+  tenantId     String
+  templateId   String
+  data         Json
+  backedUpAt   DateTime @default(now())
+  backedUpById String?
+
+  @@index([tenantId, backedUpAt])
 }
 
 model CampaignTemplateMessage {
@@ -2485,6 +2703,19 @@ model CampaignRecipient {
   /// the id the provider (SendGrid / WhatsApp) returns — the key its webhooks come back on
   providerMessageId String?
 
+  /// what was actually sent at this stage (CASPA tbl_campaign_log fm_/fu1_..fu5_ sub/body; WhatsApp text)
+  subject      String?
+  body         String?
+  /// Create & Assign (E4): this SPOC's own follow-ups, written up front — { FU1: {subject, body}, … }.
+  /// Kept on the FRESH row; a follow-up row made later takes its text from here.
+  stageContent Json?
+
+  /// BG21 — CASPA fm_review_status: this SPOC's own fresh mail reviewed before it goes.
+  /// approved | rejected (rejected = its text cleared; it is not sent) | null = not reviewed
+  fmReviewStatus String?
+  fmReviewedById String?
+  fmReviewedAt   DateTime?
+
   queuedAt    DateTime?
   sentAt      DateTime?
   deliveredAt DateTime?
@@ -2492,7 +2723,8 @@ model CampaignRecipient {
   repliedAt   DateTime?
   lastEventAt DateTime?
 
-  events MessageEvent[]
+  events  MessageEvent[]
+  answers ReplyAnswer[]
 
   createdAt DateTime @default(now())
 
@@ -2512,7 +2744,57 @@ model MessageEvent {
   /// the raw provider payload, kept so nothing is lost if we add a field later
   raw  Json?
 
+  /// set on a REPLIED event once somebody drafts / answers / dismisses it
+  answer ReplyAnswer?
+
   @@index([recipientId, at])
+}
+
+/// CASPA's 💬 replies inbox (reply_draft / reply_save / reply_send, wa_reply_drafts + wa_reply_answers):
+/// what our side did about ONE incoming reply. Created the first time someone acts on the reply.
+/// "Send" only queues it — n8n picks queued answers up (/svc/replies) and reports the result.
+model ReplyAnswer {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  /// the REPLIED MessageEvent being answered
+  eventId     String            @unique
+  event       MessageEvent      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  recipientId String
+  recipient   CampaignRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  status ReplyAnswerStatus @default(OPEN)
+
+  draft     String?
+  aiDrafted Boolean   @default(false)
+  draftedAt DateTime?
+
+  /// the text that was queued / sent
+  sentText          String?
+  queuedAt          DateTime?
+  sentAt            DateTime?
+  providerMessageId String?
+  error             String?
+
+  handledById String?
+  handledBy   User?     @relation("ReplyAnswerBy", fields: [handledById], references: [id])
+  handledAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, status])
+  @@index([recipientId])
+}
+
+enum ReplyAnswerStatus {
+  OPEN // nothing sent yet (a draft may be saved)
+  QUEUED // "Send" pressed — waiting for n8n
+  SENT
+  FAILED
+  ANSWERED // answered outside the CRM (phone, mail client …)
+  NO_REPLY // nothing to answer (thanks / STOP / out of office)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2590,10 +2872,16 @@ model WeeklyReview {
 
   businessUnitId String
   businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
+  /// the service line inside the BU: B2B is reviewed per service line (CSR / KaaS / TaaS, CASPA's review days);
+  /// B2I and B2G have none. BU = B2B/B2I/B2G (customer type), SL = what we sell — never mixed.
+  serviceLineId  String?
+  serviceLine    ServiceLine? @relation(fields: [serviceLineId], references: [id])
 
-  /// the week this is for — ISO week number and its year (so weeks sort and group cleanly)
-  year Int
-  week Int
+  /// the period this is for. CASPA keeps the review per MONTH and per WEEK-OF-MONTH (W1..W6),
+  /// not per ISO week — so month (1..12) is part of the key and `week` is the week within it.
+  year  Int
+  month Int @default(0)
+  week  Int
 
   // ── this week, done ──
   virtualMeetings     Int     @default(0)
@@ -2626,10 +2914,10 @@ model WeeklyReview {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([tenantId, userId, year, week, businessUnitId])
-  @@index([tenantId, year, week])
-  @@index([userId, year, week])
-  @@index([businessUnitId, year, week])
+  @@unique([tenantId, userId, year, month, week, businessUnitId, serviceLineId])
+  @@index([tenantId, year, month, week])
+  @@index([userId, year, month, week])
+  @@index([businessUnitId, year, month, week])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2680,4 +2968,480 @@ model HandoverItem {
   @@index([handoverId])
   @@index([kind, refId])
   @@index([clientId])
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DELIVERY / RECRUITMENT TRACKING (18 Dec 2026) — CASPA delivery_tracking_report.php.
+// The TaaS/recruitment delivery team logs, per person per ISO week, the PLANNED vs ACHIEVED
+// counts along the hiring pipeline: profile sourcing → client selection → client submission →
+// NDA released → candidate reachouts → closures. The report rolls these up (totals + variance)
+// and lists every record; the form behind it is where a row is entered/edited.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model DeliveryTracking {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+
+  /// the person this row reports on
+  userId String
+  user   User   @relation("DeliveryTrackingUser", fields: [userId], references: [id])
+
+  /// who entered/last edited the row (CASPA "Created By")
+  createdById String?
+  createdBy   User?   @relation("DeliveryTrackingCreatedBy", fields: [createdById], references: [id])
+
+  /// the period — ISO week + the month/year it is filed under (a week can be filed to one month)
+  year  Int
+  month Int
+  week  Int
+
+  // ── planned vs achieved, per pipeline stage ──
+  profileSourcingPlanned     Int @default(0)
+  profileSourcingAchieved    Int @default(0)
+  clientSelectionPlanned     Int @default(0)
+  clientSelectionAchieved    Int @default(0)
+  clientSubmissionPlanned    Int @default(0)
+  clientSubmissionAchieved   Int @default(0)
+  ndaReleasedPlanned         Int @default(0)
+  ndaReleasedAchieved        Int @default(0)
+  candidateReachoutsPlanned  Int @default(0)
+  candidateReachoutsAchieved Int @default(0)
+  closuresPlanned            Int @default(0)
+  closuresAchieved           Int @default(0)
+
+  crmUpdated Boolean @default(false)
+  remarks    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, userId, year, month, week])
+  @@index([tenantId, year, month, week])
+  @@index([tenantId, year, month])
+  @@index([userId, year, month, week])
+}
+
+// ── WhatsApp: CASPA's approved messages (19 Dec 2026) ────────────────────────────
+// CASPA's WhatsApp app keeps a catalogue of PROGRAMMES (what we pitch), each with message
+// TEMPLATES (the wording, {{1}} name · {{2}} designation · {{3}} organisation), each registered
+// with the provider as COPIES (Meta-approved template names, each good for `capacity` sends).
+// A salesperson may only send an approved, current programme whose template still has a copy
+// with room. sift never sends: it queues a WHATSAPP campaign and n8n sends it.
+
+model WaProgramme {
+  id            String  @id @default(uuid())
+  tenantId      String
+  tenant        Tenant  @relation(fields: [tenantId], references: [id])
+  legacyCaspaId Int?
+  name          String
+  serviceLine   String? // csr / kaas / taas / all
+  recordType    String? // which list it is for: CSR (enterprise) / B2I / B2G / ALL
+  category      String?
+  summary       String?
+  bookingUrl    String?
+  imageUrl      String?
+  occasion      String?
+  status        String  @default("draft") // approved / draft / paused
+  isCurrent     Boolean @default(false)
+
+  templates WaTemplate[]
+  campaigns Campaign[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([tenantId, status, isCurrent])
+}
+
+model WaTemplate {
+  id            String      @id @default(uuid())
+  programmeId   String
+  programme     WaProgramme @relation(fields: [programmeId], references: [id], onDelete: Cascade)
+  legacyCaspaId Int?        @unique
+  versionCode   String?
+  audienceLabel String?
+  roleKeywords  String?
+  priority      Int         @default(0)
+  isDefault     Boolean     @default(false)
+  headerType    String? // none / image / text
+  bodyText      String
+  footerText    String?
+  buttons       Json?
+  status        String      @default("draft") // approved / rejected / draft
+
+  copies    WaTemplateCopy[]
+  campaigns Campaign[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([programmeId, status])
+}
+
+model WaTemplateCopy {
+  id            String     @id @default(uuid())
+  templateId    String
+  template      WaTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  legacyCaspaId Int?       @unique
+  provider      String // emovur / payperwa / smartping
+  templateName  String // the name the provider approved
+  capacity      Int        @default(0)
+  used          Int        @default(0)
+  status        String // approved / used_up / retired / rejected / held / needed
+  approvedAt    DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([templateId, status])
+}
+
+// ── CASPA "＋ Add Pre MQL" (tbl_premql_manual_leads, 19 Dec 2026) ─────────────────
+// A SPOC who came back by call / WhatsApp / LinkedIn / email / walk-in, recorded by hand: who,
+// when the call came in, how, remarks, and (optionally) the salesperson to own it — who is then
+// added to the client's Assigned Sales. Counts as a Pre MQL lead. Deleting keeps the row.
+model PreMqlEntry {
+  id            String     @id @default(uuid())
+  tenantId      String
+  tenant        Tenant     @relation(fields: [tenantId], references: [id])
+  legacyCaspaId Int?
+  spocId        String
+  spoc          ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  clientId      String
+  client        Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  source        String // Call / WhatsApp / LinkedIn / Email / Walk-in / Other
+  receivedAt    DateTime
+  remarks       String?
+  spocById      String?
+  spocBy        User?      @relation("PreMqlSpocBy", fields: [spocById], references: [id])
+  createdById   String
+  createdBy     User       @relation("PreMqlAddedBy", fields: [createdById], references: [id])
+  deletedAt     DateTime?
+  deletedById   String?
+  deletedBy     User?      @relation("PreMqlDeletedBy", fields: [deletedById], references: [id])
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([tenantId, deletedAt, receivedAt])
+  @@index([spocId])
+}
+
+/// CASPA's "Client / SPOC IDs" upload filter (id_upload): a list one person uploaded, kept for a
+/// day. The workspace sends ?idset=<id>; a SPOC shows when its client OR the SPOC itself is listed.
+/// Only its uploader can use it, and it only ever narrows their own scope.
+model SpocIdList {
+  id        String   @id @default(uuid())
+  tenantId  String
+  userId    String
+  name      String
+  clientIds String[] @default([])
+  spocIds   String[] @default([])
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([userId])
+}
+
+/// CASPA tbl_calendly_meetings (filled by its calendly_sync.php): a Calendly booking. Matched to SPOCs
+/// by the last 10 digits of the mobile, as CASPA does — a SPOC whose number arrives later still matches.
+model CalendlyBooking {
+  id            String    @id @default(uuid())
+  tenantId      String
+  legacyCaspaId Int?
+  phoneLast10   String
+  inviteeName   String?
+  inviteeEmail  String?
+  eventName     String?
+  eventStatus   String? // active | canceled
+  startTime     DateTime?
+  endTime       DateTime?
+  bookedAt      DateTime?
+  joinUrl       String?
+  cancelReason  String?
+  notes         String?
+  createdAt     DateTime  @default(now())
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([phoneLast10])
+}
+
+// ── CASPA ✅ Campaign Approvals (tbl_campaign_approval + tbl_campaign_log.approval_status / remarks, E10) ────────────
+/// One per e-mail campaign under approval. Four levels, as CASPA since 7 Dec 2026:
+///   L1 the creator's level-1 approver (CampaignApprovalChain; none → skipped)
+///   L2 the sales people of each SPOC's client, each deciding only their own clients' SPOCs (service lines with
+///      salesLevel on; SPOCs with no sales person, or whose sales person is the creator / L1, skip it)
+///   L3 the service line's approver (CampaignApprovalLine; none → skipped)
+///   L4 the creator's final approver (CampaignApprovalChain; never skipped)
+/// Level status: waiting | pending | approved | rejected | skipped. A level whose approver is the creator, or is
+/// deactivated (L1 / L3), passes by itself. n8n is handed only the SPOCs whose state is approved.
+model CampaignApproval {
+  id          String   @id @default(uuid())
+  tenantId    String
+  campaignId  String   @unique
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  serviceLine String   @default("CSR") // CSR | KaaS | TaaS
+  category    String?
+  createdById String
+  submittedAt DateTime @default(now())
+  /// Auto-Campaign (F4): level 1 (the developer) is the only level
+  oneLevel    Boolean  @default(false)
+  status      String   @default("pending") // pending | approved | rejected
+  spocCount   Int      @default(0)
+
+  l1UserId String?
+  l1Status String    @default("")
+  l1At     DateTime?
+  l1Note   String?
+  l2Status String    @default("")
+  l2At     DateTime?
+  /// BG16: a BU chain's fixed level-2 approver (B2G manager); null = the clients' sales people decide level 2
+  l2UserId String?
+  l2Note   String?
+  l3UserId String?
+  l3Status String    @default("")
+  l3At     DateTime?
+  l3Note   String?
+  l4UserId String?
+  l4Status String    @default("")
+  l4At     DateTime?
+  l4Note   String?
+
+  /// BG16: the business unit whose own chain this follows ("B2G"); null = the service-line chain
+  businessUnit String?
+
+  /// decided in CASPA (imported history): shown, never acted on here
+  legacyCaspaId Int?    @unique
+  imported      Boolean @default(false)
+
+  spocs     CampaignApprovalSpoc[]
+  decisions CampaignApprovalDecision[]
+  updatedAt DateTime                   @updatedAt
+
+  @@index([tenantId, status])
+}
+
+/// one SPOC of a campaign under approval: pending_approval1..4 | approved | rejected (CASPA approval_status per mail row)
+model CampaignApprovalSpoc {
+  id         String           @id @default(uuid())
+  approvalId String
+  approval   CampaignApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  spocId     String
+  spoc       ClientSpoc       @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  status     String
+  updatedAt  DateTime         @updatedAt
+
+  @@unique([approvalId, spocId])
+  @@index([approvalId, status])
+  @@index([spocId])
+}
+
+/// one decision with its required comment, over the SPOCs it covered (CASPA's "[L2 APPROVED | name (#id) | date] text"
+/// lines in tbl_campaign_log.remarks)
+model CampaignApprovalDecision {
+  id         String           @id @default(uuid())
+  approvalId String
+  approval   CampaignApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  level      Int
+  action     String // approved | rejected | restored
+  userId     String?
+  userName   String
+  comment    String
+  spocIds    String[]
+  at         DateTime         @default(now())
+
+  @@index([approvalId])
+  @@index([userId])
+}
+
+/// who approves whose campaigns (CASPA $CAMP_APPROVAL_CHAINS): creatorId null = everyone not listed
+model CampaignApprovalChain {
+  id        String  @id @default(uuid())
+  tenantId  String
+  creatorId String?
+  l1UserId  String?
+  l4UserId  String
+
+  @@unique([tenantId, creatorId])
+}
+
+/// per service line: its level-3 approver and whether its campaigns have the sales-person level
+/// (CASPA $CAMP_APPROVAL_L3_BY_SL, $CAMP_APPROVAL_SALES_LEVEL_SL)
+/// CASPA wa_campaign_approval (26 Nov 2026): a WhatsApp campaign scheduled (>= 2 days ahead) from the 📣 hub waits for
+/// two levels — the creator's e-mail chain L1, then its final approver (CampaignApprovalChain.l1UserId / l4UserId). Its
+/// Campaign stays DRAFT (n8n never sees it) until level 2 approves; then only the approved SPOCs stay and it is SCHEDULED.
+model WaCampaignApproval {
+  id              String   @id @default(uuid())
+  tenantId        String
+  campaignId      String   @unique
+  campaign        Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  /// manual = WA Create Campaign; email = made from an e-mail campaign (CASPA WAEM-, G9)
+  source          String   @default("manual")
+  /// source=email: the e-mail campaign it was made from (CASPA waem_bridge on approval submit)
+  emailCampaignId String?
+  createdById     String
+  scheduledAt     DateTime
+  spocCount       Int      @default(0)
+
+  l1UserId String?
+  l1Status String    @default("") // skipped | pending | approved | rejected
+  l1At     DateTime?
+  l1Note   String?
+  l2UserId String?
+  l2Status String    @default("") // waiting | pending | approved | rejected
+  l2At     DateTime?
+  l2Note   String?
+  status   String    @default("pending") // pending | approved | rejected
+
+  spocs     WaCampaignApprovalSpoc[]
+  createdAt DateTime                 @default(now())
+  updatedAt DateTime                 @updatedAt
+
+  @@index([tenantId, status])
+  @@index([createdById])
+  @@index([l1UserId])
+  @@index([l2UserId])
+  @@index([emailCampaignId])
+}
+
+/// one ticked SPOC of a scheduled WhatsApp campaign: pending_approval1 | pending_approval2 | approved | rejected
+model WaCampaignApprovalSpoc {
+  id         String             @id @default(uuid())
+  approvalId String
+  approval   WaCampaignApproval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  spocId     String
+  spoc       ClientSpoc         @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  mobile     String
+  status     String
+  updatedAt  DateTime           @updatedAt
+
+  @@unique([approvalId, spocId])
+  @@index([approvalId, status])
+  @@index([spocId])
+}
+
+/// BG16 / BG17 / BG18 — CASPA's $B2G_APPR_* lists: a business unit with its own 4-level chain.
+/// L1 the creator's peer, L2 a fixed manager (no sales-person level), L3 sales head, L4 final approver.
+model CampaignApprovalBuRule {
+  id              String   @id @default(uuid())
+  tenantId        String
+  businessUnit    String
+  /// level 1: { creatorUserId: peerUserId } — a creator without a peer skips level 1
+  peers           Json     @default("{}")
+  l2UserId        String?
+  l3UserId        String?
+  l4UserId        String?
+  /// BG17: only these users start this BU's campaigns (empty = anyone)
+  creatorIds      String[] @default([])
+  /// BG18: an approver idle this many minutes is passed over (never the last level); 0 = never
+  escalateMinutes Int      @default(0)
+
+  @@unique([tenantId, businessUnit])
+}
+
+model CampaignApprovalLine {
+  id          String  @id @default(uuid())
+  tenantId    String
+  serviceLine String
+  l3UserId    String?
+  salesLevel  Boolean @default(false)
+
+  @@unique([tenantId, serviceLine])
+}
+
+/// CASPA tbl_domain_data: the mailboxes e-mail campaigns go out from, each allocated to one person for
+/// one BU + service line (+ generic / personalised). Create & Assign (E4) spreads a campaign over the
+/// creator's mailboxes. The mailbox PASSWORD never comes to sift — n8n holds the sending credentials.
+model SenderMailbox {
+  id              String    @id @default(uuid())
+  tenantId        String
+  email           String
+  domain          String
+  ownerId         String?
+  businessUnit    String? // CSR (= Enterprise) / B2G / B2I
+  serviceLine     String? // CSR / KaaS / TaaS
+  templateType    String? // generic / personal; blank = either
+  category        String?
+  health          String?
+  healthUpdatedAt DateTime?
+  purchasedAt     DateTime?
+  isActive        Boolean   @default(true)
+  addedById       String?
+  legacyCaspaId   Int?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([tenantId, ownerId])
+  @@index([tenantId, email])
+}
+
+/// Public holidays: no campaign is dated on one (Create & Assign, E4), like Saturdays and Sundays.
+model Holiday {
+  id        String   @id @default(uuid())
+  tenantId  String
+  date      DateTime @db.Date
+  name      String?
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, date])
+}
+
+/// F1 — a person's own Claude key (CASPA tbl_spoc_ptpl_keys): their personalised-mail generation uses it
+/// before the shared server key. Sealed with src/utils/secretBox.ts; only a masked form is ever sent back.
+model UserAiKey {
+  userId    String   @id
+  tenantId  String
+  keySealed String
+  masked    String
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+}
+
+/// F3 — personalised-mail generation queue (CASPA's page-side queue for ?api=ptpl_generate, run on the server
+/// here): one SPOC per job, written with the person's OWN Claude key (F1) by the in-process worker
+/// (src/services/ai/ptplWorker.service.ts); the six mails land in PersonalTemplate (E6).
+/// status: queued | paused | running | done | skipped | failed | cancelled
+model PtplJob {
+  id           String    @id @default(uuid())
+  tenantId     String
+  userId       String
+  spocId       String
+  category     String    @default("CSR")
+  model        String
+  allowMissing Boolean   @default(false)
+  source       String    @default("manual") // manual | auto-campaign
+  status       String    @default("queued")
+  why          String?
+  costUsd      Decimal   @default(0) @db.Decimal(10, 4)
+  attempts     Int       @default(0)
+  createdAt    DateTime  @default(now())
+  startedAt    DateTime?
+  finishedAt   DateTime?
+
+  @@index([status, createdAt])
+  @@index([tenantId, userId, status])
+  @@index([spocId])
+}
+
+/// F4 — ⚡ Auto-Campaign settings (CASPA's hard-coded $PRECAMP_* lines, editable here by an admin): which client
+/// size bands, which sales people, how many SPOCs a day each (or a daily total split between them), how many per
+/// client, the model, and the daily auto-pilot (pick → write → one campaign per sales person) from a set time.
+model AutoCampaignConfig {
+  tenantId      String   @id
+  categories    String[] // client category bands, matched like CASPA: the label CONTAINS the band (spaces / case ignored)
+  salesUserIds  String[] // the sales people; empty = everyone found among the clients' SALES assignees
+  perSales      Int      @default(10)
+  totalCap      Int      @default(0) // > 0: a daily total divided equally (overrides perSales)
+  perClient     Int      @default(2)
+  model         String   @default("claude-haiku-5-5")
+  autopilot     Boolean  @default(false)
+  autopilotAt   String   @default("10:00") // IST, working days only
+  autopilotBy   String? // whose key / sender mailboxes the auto-pilot runs with
+  lastPilotDay  String? // YYYY-MM-DD it last ran
+  lastPilotNote String?
+  updatedById   String?
+  updatedAt     DateTime @updatedAt
 }

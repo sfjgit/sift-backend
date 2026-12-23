@@ -10,7 +10,7 @@ import prisma from "@/utils/prisma/client";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const REDACT_KEYS = (
   process.env.AUDIT_REDACT_KEYS ??
-  "password,newPassword,oldPassword,confirmPassword,token,accessToken,refreshToken"
+  "password,newPassword,oldPassword,confirmPassword,token,accessToken,refreshToken,key,apiKey"
 )
   .split(",")
   .map((k) => k.trim().toLowerCase());

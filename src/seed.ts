@@ -56,6 +56,8 @@ async function main() {
   for (const sl of [
     { name: "Knowledge as a Service", code: "KAAS" },
     { name: "Talent as a Service", code: "TAAS" },
+    { name: "CSR", code: "CSR" }, // ESG work is filed under CSR (user, 21 Dec 2026)
+    { name: "OEM", code: "OEM" }, // KaaS family: its campaigns use the KaaS approval line
   ]) {
     await prisma.serviceLine.upsert({
       where: { tenantId_name: { tenantId, name: sl.name } },

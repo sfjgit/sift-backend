@@ -75,7 +75,7 @@ export type ListUsersQuery = z.infer<typeof listUsersQuery>;
 export const userOptionsQuery = z.object({
   search: z.string().trim().optional(),
   for: z.enum(["assign", "client_assign", "filter"]).default("filter"),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  limit: z.coerce.number().int().min(1).max(500).default(20),
 });
 
 export type UserOptionsQuery = z.infer<typeof userOptionsQuery>;

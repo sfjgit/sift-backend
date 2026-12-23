@@ -8,6 +8,7 @@ import { getMyRunSlots } from "@/controller/runQuota.controller";
 import { listMyWork } from "@/controller/clientWork.controller";
 import { validate } from "@/validators/validator";
 import { mySlotsQuery } from "@/validators/runQuota.validators";
+import { deleteMyAiKey, getMyAiKey, myAiKeyBody, saveMyAiKey, testMyAiKey } from "@/controller/myAiKey.controller";
 
 const router = Router();
 
@@ -19,5 +20,10 @@ router.get("/permissions", getMyPermissions);
 router.get("/run-slots", validate.query(mySlotsQuery), getMyRunSlots);
 // my follow-ups / calls / meetings across all clients (phone app Today + Meetings)
 router.get("/work", listMyWork);
+// F1 🔑 my own Claude key (sealed; only a masked form comes back)
+router.get("/ai-key", getMyAiKey);
+router.put("/ai-key", validate.body(myAiKeyBody), saveMyAiKey);
+router.delete("/ai-key", deleteMyAiKey);
+router.post("/ai-key/test", testMyAiKey);
 
 export default router;

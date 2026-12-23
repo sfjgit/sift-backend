@@ -5,7 +5,8 @@
 
 import { Router } from "express";
 import { authenticateService, requireServiceScope, runTenantOfStepRun } from "@/middleware/serviceAuth";
-import { svcAudience, svcDispatched, svcWebhook } from "@/controller/svcCampaign.controller";
+import { svcAudience, svcDue, svcDispatched, svcWebhook } from "@/controller/svcCampaign.controller";
+import { svcQueuedReplies, svcReplyResult, svcResultBody } from "@/controller/replies.controller";
 import { validate, idParams } from "@/validators/validator";
 import { svcEventBody, svcResultsBody } from "@/validators/svc.validators";
 import { getRunInput, postRunEvent, postRunResults } from "@/controller/svc.controller";
@@ -34,9 +35,14 @@ router.post(
 );
 
 // ── campaigns: n8n pulls the audience and confirms the dispatch; the provider reports by webhook
+router.get("/campaigns/due", requireServiceScope("campaigns:read"), svcDue);
 router.get("/campaigns/:id/audience", requireServiceScope("campaigns:read"), svcAudience);
 router.post("/campaigns/:id/dispatched", requireServiceScope("campaigns:write"), svcDispatched);
 // the email / WhatsApp provider's events — :channel is "email" | "whatsapp" (for logging/routing)
 router.post("/webhooks/:channel", requireServiceScope("campaigns:write"), svcWebhook);
+
+// ── answers to replies (the 💬 inbox): n8n takes the queued ones, sends, reports the result
+router.get("/replies/queued", requireServiceScope("campaigns:read"), svcQueuedReplies);
+router.post("/replies/:id/result", requireServiceScope("campaigns:write"), validate.request({ params: idParams, body: svcResultBody }), svcReplyResult);
 
 export default router;

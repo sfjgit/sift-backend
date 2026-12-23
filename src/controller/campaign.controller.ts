@@ -70,6 +70,13 @@ export function audienceWhere(
   if (cl) w.clientId = cl;
   const hd = arr("handlerId");
   if (hd) w.handlerId = { in: hd };
+
+  // An explicit list, handed over from the workspace: you ticked these people, so the campaign
+  // is for exactly these people. It NARROWS — the contact and approval rules above still apply,
+  // because a ticked row with no e-mail is still a row the send would fail on. The audience
+  // stays a filter rather than a frozen list, so the count stays honest if a row changes.
+  const ids = arr("spocIds");
+  if (ids) w.id = { in: ids.slice(0, 5000) };
   return w;
 }
 

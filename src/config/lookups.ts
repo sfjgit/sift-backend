@@ -131,11 +131,12 @@ export const DEFAULT_LOOKUPS: Partial<Record<LookupType, DefaultLookup[]>> = {
   // after the dash at all. They are a pick list like every other pick list, so they live here:
   // an admin renames, reorders or retires one in Admin → Lookups without a release.
   // Legacy text values are mapped onto these codes by migration 20261210100000.
+  // labels are "BU · service line": BU = B2B / B2I / B2G (CASPA called B2B "Enterprise"), SL = CSR / KaaS / TaaS / OEM
   MEETING_CATEGORY: [
-    { code: "ENT_CSR", label: "Enterprise · CSR" },
-    { code: "ENT_KAAS", label: "Enterprise · KaaS" },
-    { code: "ENT_OEM", label: "Enterprise · OEM" },
-    { code: "ENT_TAAS", label: "Enterprise · TaaS" },
+    { code: "ENT_CSR", label: "B2B · CSR" },
+    { code: "ENT_KAAS", label: "B2B · KaaS" },
+    { code: "ENT_OEM", label: "B2B · OEM" },
+    { code: "ENT_TAAS", label: "B2B · TaaS" },
     { code: "B2I_KAAS_STUDENTS", label: "B2I · KaaS (students)" },
     { code: "B2I_OEM", label: "B2I · OEM" },
     { code: "B2I_FACULTY_DEPLOYMENT", label: "B2I · Faculty deployment" },

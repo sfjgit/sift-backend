@@ -8,3 +8,4 @@ node_modules
 # client data for one-off imports — never committed
 /data-import/
 /data-fixes/
+scripts-tmp/
