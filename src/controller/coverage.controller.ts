@@ -439,6 +439,8 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
     distinctCategories,
     skillingIds,
     placementIds,
+    techIds,
+    jobIds,
   ] = await Promise.all([
     // thirteen SPOC-side figures in one round trip — see spocOnePass() above
     spocOnePass(sliceSql),
@@ -472,12 +474,17 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
     // CASPA's Programs (clients) chips: the client's Skilling Programs / Placement Execution lists
     programClientIds("skilling"),
     programClientIds("placement"),
+    // SL11 — KaaS / TaaS Has / No Tech Stack and Job Stack (a stack report on file)
+    programClientIds("tech"),
+    programClientIds("job"),
   ]);
 
   // "All clients in scope (with or without a SPOC)" — CASPA's own wording for these chips
-  const [withSkilling, withPlacement] = await Promise.all([
+  const [withSkilling, withPlacement, withTech, withJob] = await Promise.all([
     prisma.client.count({ where: { AND: [clients, { id: { in: skillingIds } }] } }),
     prisma.client.count({ where: { AND: [clients, { id: { in: placementIds } }] } }),
+    prisma.client.count({ where: { AND: [clients, { id: { in: techIds } }] } }),
+    prisma.client.count({ where: { AND: [clients, { id: { in: jobIds } }] } }),
   ]);
 
   // names for the ids the group-bys came back with
@@ -531,6 +538,10 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
         withoutSkilling: Math.max(0, totalClients - withSkilling),
         withPlacement,
         withoutPlacement: Math.max(0, totalClients - withPlacement),
+        withTech,
+        withoutTech: Math.max(0, totalClients - withTech),
+        withJob,
+        withoutJob: Math.max(0, totalClients - withJob),
       },
       worked: {
         clients: workedClients,

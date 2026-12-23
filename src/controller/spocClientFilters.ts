@@ -122,8 +122,21 @@ export const workedClient: Prisma.ClientWhereInput = { spocs: { some: { isActive
  * non-blank value — CASPA's b2ispoc_progHasExpr ('[]', '[{}]' and blanks are "no"), and the same
  * rule as the Coverage list (programmes.controller countPrograms).
  */
-export const programClientIds = async (key: "skilling" | "placement"): Promise<string[]> => {
-  const col = Prisma.raw(key === "skilling" ? `"skillingPrograms"` : `"placementPrograms"`);
+export type ProgramKey = "skilling" | "placement" | "training" | "tech" | "job";
+/**
+ * Clients that have something in this programme field. skilling / placement / training are the
+ * JSON lists on ClientCsr (an entry counts when one of its values is filled); tech / job are the
+ * KaaS / TaaS stack reports (a Tech Stack / Job Stack report document — CASPA
+ * tbl_client_attachments.tech_attach / job_stack).
+ */
+export const programClientIds = async (key: ProgramKey): Promise<string[]> => {
+  if (key === "tech" || key === "job") {
+    const rows = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT d."clientId" AS id FROM "ClientDocument" d JOIN "Lookup" l ON l.id = d."typeId"
+       WHERE l.type = 'DOCUMENT_TYPE' AND l.code = ${key === "tech" ? "TECH_STACK" : "JOB_STACK"}`;
+    return rows.map((r) => r.id);
+  }
+  const col = Prisma.raw(key === "skilling" ? `"skillingPrograms"` : key === "placement" ? `"placementPrograms"` : `"trainingPrograms"`);
   const rows = await prisma.$queryRaw<{ id: string }[]>`
     SELECT "clientId" AS id FROM "ClientCsr"
     WHERE EXISTS (
@@ -220,10 +233,18 @@ export const clientFilterWhere = async (q: ListSpocsQuery): Promise<Prisma.Clien
   }
 
   // CASPA's Programs (clients) chips — one state per programme, the last one picked wins
-  const prog = new Map((q.prog ?? []).map((t) => t.split(":") as ["skilling" | "placement", "has" | "no"]));
+  const prog = new Map((q.prog ?? []).map((t) => t.split(":") as [ProgramKey, "has" | "no"]));
   for (const [key, state] of prog) {
     const ids = await programClientIds(key);
     out.push(state === "has" ? { clientId: { in: ids } } : { NOT: { clientId: { in: ids } } });
+  }
+
+  // SL10 — Create Campaign's stack checkbox (CASPA has_stacks): the client has a Tech Stack report
+  // AND, on KaaS, Training Programs (kaas_hasStacksCond) / on TaaS, a Job Stack report (b2ispoc_hasStacksCond)
+  if (q.stacks) {
+    const [tech, other] = await Promise.all([programClientIds("tech"), programClientIds(q.stacks === "kaas" ? "training" : "job")]);
+    const both = new Set(other);
+    out.push({ clientId: { in: tech.filter((id) => both.has(id)) } });
   }
 
   for (const [code, vals] of Object.entries(techPairs(q.tech))) {

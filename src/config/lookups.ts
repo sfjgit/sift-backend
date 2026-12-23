@@ -40,7 +40,13 @@ export type DefaultLookup = { code: string; label: string; meta?: Record<string,
 // (BRANCH, OTHER, the pipeline's) are system rows: renamable, not deletable.
 export const SYSTEM_LOOKUPS: Partial<Record<LookupType, DefaultLookup[]>> = {
   ...(PIPELINE_LOOKUPS as Partial<Record<LookupType, DefaultLookup[]>>),
-  DOCUMENT_TYPE: [...(PIPELINE_LOOKUPS.DOCUMENT_TYPE ?? []), { code: "OTHER", label: "Other attachment" }],
+  DOCUMENT_TYPE: [
+    ...(PIPELINE_LOOKUPS.DOCUMENT_TYPE ?? []),
+    { code: "OTHER", label: "Other attachment" },
+    // CASPA tbl_client_attachments: the KaaS / TaaS stack reports (SL10 / SL11)
+    { code: "TECH_STACK", label: "Tech Stack report" },
+    { code: "JOB_STACK", label: "Job Stack report" },
+  ],
   PROJECT: [
     { code: "NASSCOM", label: "NASSCOM" },
     { code: "STPI", label: "STPI" },

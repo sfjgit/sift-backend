@@ -2367,6 +2367,7 @@ model ClientCsr {
   subSector          String?
   skillingPrograms   Json? // CASPA skilling_programs: [{program, fy, locations, budget, beneficiaries, …}]
   placementPrograms  Json? // CASPA placement_execution, same shape
+  trainingPrograms   Json? // CASPA training_execution: [{training_name, technology, location, vendor, …}] (SL10)
   updatedById        String?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
