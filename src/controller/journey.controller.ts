@@ -15,7 +15,7 @@ import { CALL_STATUS_LABELS } from "@/controller/callPriority.controller";
 import { CLOSED, LOST } from "@/controller/leads.controller";
 
 export const KINDS = [
-  "mail", "mail_reply", "wa", "wa_reply", "call", "task", "comment", "meeting", "proposal", "deal", "change",
+  "mail", "mail_reply", "wa", "wa_reply", "call", "task", "comment", "mql", "meeting", "proposal", "deal", "change",
 ] as const;
 type Kind = (typeof KINDS)[number];
 
@@ -29,7 +29,7 @@ export interface JourneyItem {
   detail: string | null;
   status: string | null;
   /** what the row can open */
-  ref?: { campaignId?: string; taskId?: string; channel?: "EMAIL" | "WHATSAPP" };
+  ref?: { campaignId?: string; taskId?: string; channel?: "EMAIL" | "WHATSAPP"; mqlId?: string; mqlFile?: "sift" | "caspa" | null };
 }
 
 const USER = { select: { firstName: true, lastName: true } } as const;
@@ -52,7 +52,7 @@ async function buildTimeline(clientId: string, spocIds: string[], withClientLeve
   const spocOrClient = withClientLevel
     ? { clientId, OR: [{ spocId: { in: spocIds } }, { spocId: null }] }
     : { spocId: { in: spocIds } };
-  const [recips, calls, tasks, notes, acts, names] = await Promise.all([
+  const [recips, calls, tasks, notes, acts, names, mqls] = await Promise.all([
     prisma.campaignRecipient.findMany({
       where: { spocId: { in: spocIds } },
       select: {
@@ -98,6 +98,13 @@ async function buildTimeline(clientId: string, spocIds: string[], withClientLeve
       take: PER_KIND,
     }),
     prisma.clientSpoc.findMany({ where: { id: { in: spocIds } }, select: { id: true, firstName: true, lastName: true } }),
+    // CASPA b2g "Add MQL" records (mql_journey shows them first)
+    prisma.mqlLead.findMany({
+      where: { spocId: { in: spocIds } },
+      select: { id: true, spocId: true, receivedOn: true, fileName: true, fileKey: true, legacyFileUrl: true, createdAt: true, assignedTo: USER, createdBy: USER },
+      orderBy: { receivedOn: "desc" },
+      take: PER_KIND,
+    }),
   ]);
   const spocName = new Map(names.map((s) => [s.id, nm(s)!]));
   const sp = (id: string | null) => (id ? { id, name: spocName.get(id) ?? "SPOC" } : null);
@@ -196,12 +203,24 @@ async function buildTimeline(clientId: string, spocIds: string[], withClientLeve
         ref: { taskId: t.id },
       });
   }
+  for (const q of mqls)
+    items.push({
+      id: `q:${q.id}`,
+      at: q.receivedOn,
+      kind: "mql",
+      spoc: sp(q.spocId),
+      by: nm(q.createdBy),
+      title: `MQL received${q.assignedTo ? ` · assigned to ${nm(q.assignedTo)}` : ""}`,
+      detail: q.fileName,
+      status: "MQL",
+      ref: { mqlId: q.id, mqlFile: q.fileKey ? "sift" : q.legacyFileUrl ? "caspa" : null },
+    });
   for (const n of notes)
     items.push({ id: `n:${n.id}`, at: n.createdAt, kind: "comment", spoc: sp(n.spocId), by: nm(n.author), title: "Comment", detail: cut(n.content, 800), status: null });
   for (const a of acts) {
     const meta = (a.meta ?? {}) as Record<string, unknown>;
     // calls, sends and reply answers are already in the timeline as themselves
-    if (a.type === "INTERACTION_LOGGED" && (meta.callEventId || meta.campaignId || meta.eventId)) continue;
+    if (a.type === "INTERACTION_LOGGED" && (meta.callEventId || meta.campaignId || meta.eventId || meta.mqlId)) continue;
     items.push({
       id: `a:${a.id}`,
       at: a.createdAt,
@@ -267,7 +286,8 @@ export const spocJourney = async (req: Request, res: Response) => {
   const firstHeld = first("meeting", (i) => /complete|held|done/i.test(i.status ?? ""));
   const firstProposal = first("proposal");
   const firstDeal = first("deal");
-  const derived = firstDeal ? "SQL" : firstMeeting ? "MQL" : firstReply ? "PRE_MQL" : "NONE";
+  const firstMql = first("mql");
+  const derived = firstDeal ? "SQL" : firstMeeting || firstMql ? "MQL" : firstReply ? "PRE_MQL" : "NONE";
   const rank = { NONE: 0, PRE_MQL: 1, MQL: 2, SQL: 3 } as const;
   res.json({
     success: true,
@@ -279,7 +299,7 @@ export const spocJourney = async (req: Request, res: Response) => {
       stage: rank[s.leadStage] > rank[derived] ? s.leadStage : derived,
       manualStage: s.leadStage !== "NONE" ? { stage: s.leadStage, at: s.leadStageAt } : null,
       milestones: {
-        firstMail: first("mail"), firstWhatsapp: first("wa"), firstReply, firstCall: first("call"),
+        firstMail: first("mail"), firstWhatsapp: first("wa"), firstReply, firstCall: first("call"), firstMql,
         firstMeeting, firstHeldMeeting: firstHeld, firstProposal, firstDeal,
       },
       totals,

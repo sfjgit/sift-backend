@@ -353,6 +353,7 @@ model Tenant {
   replyAnswers        ReplyAnswer[]
   waProgrammes        WaProgramme[]
   preMqlEntries       PreMqlEntry[]
+  mqlLeads            MqlLead[]
   spocReleaseRequests SpocReleaseRequest[]
   campaignTemplates   CampaignTemplate[]
 
@@ -599,6 +600,8 @@ model User {
   preMqlAdded              PreMqlEntry[]        @relation("PreMqlAddedBy")
   preMqlSpocBy             PreMqlEntry[]        @relation("PreMqlSpocBy")
   preMqlDeleted            PreMqlEntry[]        @relation("PreMqlDeletedBy")
+  mqlAssigned              MqlLead[]            @relation("MqlAssignedTo")
+  mqlAdded                 MqlLead[]            @relation("MqlAddedBy")
   spocReleasesRaised       SpocReleaseRequest[] @relation("SpocReleaseRequestedBy")
   spocReleasesOwned        SpocReleaseRequest[] @relation("SpocReleaseCurrentOwner")
   spocReleasesDecided      SpocReleaseRequest[] @relation("SpocReleaseDecidedBy")
@@ -796,6 +799,7 @@ model Client {
   personalTemplates   PersonalTemplate[]
   stepRuns            StepRun[]
   preMqlEntries       PreMqlEntry[]
+  mqlLeads            MqlLead[]
   assignments         ClientAssignment[]
 
   createdAt DateTime @default(now())
@@ -1073,6 +1077,7 @@ model ClientSpoc {
   assignments       ClientSpocAssignment[]
   activities        ClientActivity[]
   preMqlEntries     PreMqlEntry[]
+  mqlLeads          MqlLead[]
   contacts          PersonContact[]
   outreachPacks     OutreachPack[]
   personalTemplates PersonalTemplate[]
@@ -3127,6 +3132,36 @@ model PreMqlEntry {
 
   @@unique([tenantId, legacyCaspaId])
   @@index([tenantId, deletedAt, receivedAt])
+  @@index([spocId])
+}
+
+/// D8 / BG23 / BG24 — CASPA tbl_b2g_mql: an MQL lead captured with its proof (a PDF of the reply /
+/// mail thread), the day it came in and the sales person who works it. "My MQL" = assigned to me.
+/// Migrated rows keep CASPA's file name and private S3 link (legacyFileUrl) — the PDF itself is not
+/// readable from sift; new ones are stored in sift's S3 (fileKey).
+model MqlLead {
+  id            String     @id @default(uuid())
+  tenantId      String
+  tenant        Tenant     @relation(fields: [tenantId], references: [id])
+  legacyCaspaId Int?
+  spocId        String
+  spoc          ClientSpoc @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  clientId      String
+  client        Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  receivedOn    DateTime   @db.Date
+  assignedToId  String?
+  assignedTo    User?      @relation("MqlAssignedTo", fields: [assignedToId], references: [id])
+  fileKey       String?
+  fileName      String?
+  legacyFileUrl String?
+  createdById   String?
+  createdBy     User?      @relation("MqlAddedBy", fields: [createdById], references: [id])
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@unique([tenantId, legacyCaspaId])
+  @@index([tenantId, receivedOn])
+  @@index([assignedToId])
   @@index([spocId])
 }
 
