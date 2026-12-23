@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
+import { swr } from "@/utils/swrCache";
 import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 import { pageMeta } from "@/utils/pagination";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
@@ -266,11 +267,37 @@ export const breakdownQuery = base.extend({
   by: z.enum(["category", "state", "csrCategory"]).default("category"),
 });
 
+// Cached (stale-while-revalidate) — on the Everyone view the slice is ~300k SPOCs.
 export const spocBreakdown = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof breakdownQuery>;
+  // per user: the list filters carry "mine"-style options that resolve against whoever asks
+  const key = `bd:${req.user.tenantId}:${req.user.id}:${JSON.stringify(q)}`;
+  const { value } = await swr(key, () => computeBreakdown(req, q));
+  res.json({ success: true, data: value });
+};
+
+async function computeBreakdown(req: Request, q: z.infer<typeof breakdownQuery>) {
   const where = await spocListWhere(req, { ...EMPTY_LIST_QUERY, ...q } as unknown as ListSpocsQuery);
-  const ids = (await prisma.clientSpoc.findMany({ where, select: { id: true } })).map((s) => s.id);
-  if (!ids.length) return res.json({ success: true, data: [] });
+
+  // The slice has to reach SQL. Shipping its ids costs ~45 s at 300k rows (fetch + send back), so
+  // when nothing narrows it — an ALL-scope user on the plain Everyone view, the common heavy case —
+  // the same set is written as a SQL condition instead. That is only trusted when its count matches
+  // Prisma's count of the slice exactly; otherwise the id route below is taken, as before.
+  const n = await prisma.clientSpoc.count({ where });
+  if (!n) return [];
+  let slice: Prisma.Sql | null = null;
+  if (req.scope === "ALL") {
+    const base = Prisma.sql`s."tenantId" = ${req.user.tenantId} AND s."isActive" = true AND c."deletedAt" IS NULL
+      AND (s."dataFlag" IS NULL OR s."dataFlag" <> 'BOTH_WRONG')`;
+    const [row] = await prisma.$queryRaw<{ k: number }[]>`
+      SELECT count(*)::int AS k FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${base}`;
+    if (row?.k === n) slice = Prisma.sql`SELECT s.id FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${base}`;
+  }
+  if (!slice) {
+    const ids = (await prisma.clientSpoc.findMany({ where, select: { id: true } })).map((s) => s.id);
+    if (!ids.length) return [];
+    slice = Prisma.sql`SELECT DISTINCT unnest(${ids}::text[]) AS id`;
+  }
 
   const dim =
     q.by === "category"
@@ -282,12 +309,15 @@ export const spocBreakdown = async (req: Request, res: Response) => {
   const rows = await prisma.$queryRaw<
     { key: string; label: string; spocs: number; clients: number; campC: number; campS: number; wa: number }[]
   >`
-    WITH m AS (
+    -- the slice as a joinable set: "s.id = ANY(<300k ids>)" is a linear scan of the array per row
+    -- (minutes); unnest + join hashes it (well under a second)
+    WITH f AS (${slice}),
+    m AS (
       SELECT DISTINCT r."spocId" FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
-       WHERE c.channel = 'EMAIL' AND r."spocId" = ANY(${ids})
+       WHERE c.channel = 'EMAIL'
     ), w AS (
       SELECT DISTINCT r."spocId" FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
-       WHERE c.channel = 'WHATSAPP' AND r."sentAt" IS NOT NULL AND r."spocId" = ANY(${ids})
+       WHERE c.channel = 'WHATSAPP' AND r."sentAt" IS NOT NULL
     )
     SELECT ${dim},
            COUNT(*)::int AS spocs,
@@ -295,14 +325,13 @@ export const spocBreakdown = async (req: Request, res: Response) => {
            COUNT(DISTINCT s."clientId") FILTER (WHERE m."spocId" IS NOT NULL)::int AS "campC",
            COUNT(m."spocId")::int AS "campS",
            COUNT(w."spocId")::int AS wa
-      FROM "ClientSpoc" s
+      FROM f JOIN "ClientSpoc" s ON s.id = f.id
       LEFT JOIN m ON m."spocId" = s.id
       LEFT JOIN w ON w."spocId" = s.id
       LEFT JOIN "ClientRegistration" reg ON reg."clientId" = s."clientId"
       LEFT JOIN "Lookup" l ON l.id = reg."categoryId"
       LEFT JOIN "ClientCsr" cs ON cs."clientId" = s."clientId"
-     WHERE s.id = ANY(${ids})
      GROUP BY 1, 2
      ORDER BY 3 DESC`;
-  res.json({ success: true, data: rows });
-};
+  return rows;
+}

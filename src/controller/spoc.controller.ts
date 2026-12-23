@@ -5,6 +5,7 @@ import { hiddenColumnsFor } from "@/controller/columnAccess.controller";
 import { Request, Response } from "express";
 import { CallStatus, Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
+import { swr } from "@/utils/swrCache";
 import { assertFillOnly, assertSuperAdmin } from "@/services/editLock.service";
 import { getReportingLineIds, isUserInScope, spocScopeWhere } from "@/services/scope.service";
 import { assertLookupIds, assertLookups } from "@/services/lookup.service";
@@ -85,7 +86,23 @@ const SPOC_SELECT = {
           subCategory: true,
         },
       },
-      csr: { select: { latestFy: true, latestSpentRs: true, csrEligible: true } },
+      csr: {
+        select: {
+          latestFy: true,
+          latestSpentRs: true,
+          csrEligible: true,
+          // CASPA grid columns: CSR Category band, Authorised Category, IT Expenses
+          caspaCsrCategory: true,
+          authorisedCategory: true,
+          itExpenses: true,
+        },
+      },
+      // CASPA "State" / "Pincode" (client side — the SPOC's own are SPOC State / SPOC Pincode)
+      locations: {
+        select: { state: true, city: true, pincode: true },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+        take: 1,
+      },
       // SL14 — CASPA's Annual Revenue column (tbl_csr.annual_revenue): the latest year that has a figure
       corporateFinancials: {
         where: { revenueRs: { not: null } },
@@ -126,6 +143,7 @@ const SPOC_SELECT = {
   city: true,
   pincode: true,
   address: true,
+  distanceKm: true, // CASPA "Distance (km)" from our nearest office
   callConnected: true,
   callStatus: true,
   callStatusAt: true,
@@ -552,6 +570,13 @@ export const EMPTY_LIST_QUERY = {
 } as unknown as ListSpocsQuery;
 
 export const spocFilterOptions = async (req: Request, res: Response) => {
+  // depends on scope only (no query), so everyone with ALL shares one entry
+  const key = `fo:${req.user.tenantId}:${req.scope === "ALL" ? "*" : req.user.id}`;
+  const { value } = await swr(key, () => computeFilterOptions(req));
+  res.json({ success: true, data: value });
+};
+
+async function computeFilterOptions(req: Request) {
   const scope = await spocScopeWhere(req.user, req.scope!);
   const ids = (scope as { handlerId?: { in: string[] } }).handlerId?.in ?? null;
   const mine = ids ? Prisma.sql`AND s."handlerId" = ANY(${ids})` : Prisma.empty;
@@ -597,9 +622,7 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
     prisma.clientSpoc.count({ where: { AND: [base, segmentWhere("itexp")!] } }),
   ]);
 
-  res.json({
-    success: true,
-    data: {
+  return {
       state: take("state"),
       district: take("district"),
       city: take("city"),
@@ -608,9 +631,8 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
       csrCategory: take("csrCategory"),
       total,
       segments: { all: total, it, nonit: Math.max(0, total - it), itexp, impl, donor },
-    },
-  });
-};
+  };
+}
 
 // ── GET /spocs
 // SL4 — CASPA stripSensitiveFields (view_spoc_csr_dashboard.php L827): a column an admin hid from a role
@@ -622,12 +644,22 @@ export const redactSpocRow = <T extends Record<string, unknown>>(row: T, hidden:
   if (client && hidden.has("category") && client.company) client.company = { ...client.company, category: null };
   if (client && hidden.has("csrSpent")) client.csr = null;
   if (client && hidden.has("revenue")) client.corporateFinancials = [];
+  // the newer CASPA columns, each hideable on its own
+  const csrOff: [string, string][] = [["csrCategory", "caspaCsrCategory"], ["authorisedCategory", "authorisedCategory"], ["itExpenses", "itExpenses"], ["csrEligible", "csrEligible"]];
+  if (client?.csr && csrOff.some(([k]) => hidden.has(k))) {
+    client.csr = { ...client.csr };
+    for (const [k, f] of csrOff) if (hidden.has(k)) client.csr[f] = null;
+  }
+  if (client && hidden.has("clientState")) client.locations = [];
   const caspaId = r.caspaId && {
     ...r.caspaId,
     ...(hidden.has("caspaClientId") && { client: null }),
     ...(hidden.has("caspaSpocId") && { spoc: null }),
   };
-  return { ...row, client, ...(r.caspaId && { caspaId }) };
+  const programs = r.programs && (hidden.has("skilling") || hidden.has("placement"))
+    ? { skilling: hidden.has("skilling") ? null : r.programs.skilling, placement: hidden.has("placement") ? null : r.programs.placement }
+    : r.programs;
+  return { ...row, client, ...(r.caspaId && { caspaId }), ...(r.programs && { programs }) };
 };
 
 export const listSpocs = async (req: Request, res: Response) => {
@@ -715,6 +747,29 @@ const rowExtras = async (spocs: { id: string; client: { id: string } }[]) => {
     prisma.workTask.groupBy({ by: ["spocId"], where: { spocId: { in: spocIds }, status: "OPEN" }, _count: true }),
     prisma.clientSpoc.findMany({ where: { id: { in: spocIds } }, select: { id: true, legacyCaspaId: true, client: { select: { legacyCaspaId: true } } } }),
   ]);
+  // CASPA "Skilling Programs" / "Placement Execution": how many on file. Counted in SQL — the JSON
+  // itself runs to megabytes for some clients and has no place in a page of 50 rows.
+  // CASPA "Client Campaigns" / "SPOC Campaigns": distinct campaigns that reached the client / the SPOC.
+  const [progs, campC, campS] = clientIds.length
+    ? await Promise.all([
+        prisma.$queryRaw<{ clientId: string; sk: number | null; pl: number | null }[]>`
+          SELECT "clientId",
+                 CASE WHEN jsonb_typeof("skillingPrograms") = 'array' THEN jsonb_array_length("skillingPrograms") END::int AS sk,
+                 CASE WHEN jsonb_typeof("placementPrograms") = 'array' THEN jsonb_array_length("placementPrograms") END::int AS pl
+            FROM "ClientCsr" WHERE "clientId" = ANY(${clientIds})`,
+        prisma.$queryRaw<{ id: string; n: number }[]>`
+          SELECT s."clientId" AS id, COUNT(DISTINCT r."campaignId")::int AS n
+            FROM "CampaignRecipient" r JOIN "ClientSpoc" s ON s.id = r."spocId"
+           WHERE s."clientId" = ANY(${clientIds}) AND r."sentAt" IS NOT NULL GROUP BY 1`,
+        prisma.$queryRaw<{ id: string; n: number }[]>`
+          SELECT r."spocId" AS id, COUNT(DISTINCT r."campaignId")::int AS n
+            FROM "CampaignRecipient" r
+           WHERE r."spocId" = ANY(${spocIds}) AND r."sentAt" IS NOT NULL GROUP BY 1`,
+      ])
+    : [[], [], []];
+  const progN = new Map(progs.map((p) => [p.clientId, { skilling: p.sk ?? 0, placement: p.pl ?? 0 }]));
+  const campClient = new Map(campC.map((c) => [c.id, c.n]));
+  const campSpoc = new Map(campS.map((c) => [c.id, c.n]));
   const sales = new Map<string, { id: string; name: string }[]>();
   for (const a of assign) sales.set(a.clientId, [...(sales.get(a.clientId) ?? []), { id: a.user.id, name: `${a.user.firstName} ${a.user.lastName}`.trim() }]);
   const noteN = new Map(notes.map((n) => [n.spocId, n._count]));
@@ -726,6 +781,8 @@ const rowExtras = async (spocs: { id: string; client: { id: string } }[]) => {
     comments: { count: noteN.get(s.id) ?? 0, latest: noteLast.get(s.id) ?? null },
     openTasks: taskN.get(s.id) ?? 0,
     caspaId: caspa.get(s.id) ?? { spoc: null, client: null },
+    programs: progN.get(s.client.id) ?? { skilling: 0, placement: 0 },
+    campaignsRun: { client: campClient.get(s.client.id) ?? 0, spoc: campSpoc.get(s.id) ?? 0 },
   });
 };
 
@@ -753,8 +810,10 @@ const writeSpocCsv = async (req: Request, res: Response, q: ListSpocsQuery) => {
     return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
   };
   const head = [
-    "Client ID", "Client", "Industry", "Category", "CSR Spent (Rs)", "CSR FY", "SPOC ID", "SPOC Name", "Designation",
-    "Department", "Email", "Mobile", "Mobile 2", "LinkedIn", "State", "District", "City", "Pincode", "SPOC By",
+    "Client ID", "Client", "Industry", "Category", "CSR Spent (Rs)", "CSR FY", "CSR Category", "Authorised Category",
+    "IT Expenses", "CSR Eligible", "Client State", "Client Pincode", "Skilling Programs", "Placement Execution",
+    "Client Campaigns", "SPOC Campaigns", "SPOC ID", "SPOC Name", "Designation",
+    "Department", "Email", "Mobile", "Mobile 2", "LinkedIn", "State", "District", "City", "Pincode", "Distance (km)", "SPOC By",
     "Assigned Sales", "Lead stage", "Call status", "Sales status", "Business unit", "Service line",
     "Campaign mails", "Mail delivered", "WhatsApp msgs", "WhatsApp sent", "Comments", "Latest comment", "Open tasks", "Added", "Updated",
   ];
@@ -782,8 +841,14 @@ const writeSpocCsv = async (req: Request, res: Response, q: ListSpocsQuery) => {
         [
           off("caspaClientId", x.caspaId.client), raw.client.name, raw.client.company?.industry?.label,
           off("category", raw.client.company?.category?.label), off("csrSpent", raw.client.csr?.latestSpentRs),
-          off("csrSpent", raw.client.csr?.latestFy), off("caspaSpocId", x.caspaId.spoc), name(raw), raw.designation,
+          off("csrSpent", raw.client.csr?.latestFy), off("csrCategory", raw.client.csr?.caspaCsrCategory),
+          off("authorisedCategory", raw.client.csr?.authorisedCategory), off("itExpenses", raw.client.csr?.itExpenses),
+          off("csrEligible", raw.client.csr?.csrEligible == null ? "" : raw.client.csr.csrEligible ? "Yes" : "No"),
+          off("clientState", raw.client.locations[0]?.state), off("clientState", raw.client.locations[0]?.pincode),
+          off("skilling", x.programs.skilling), off("placement", x.programs.placement), x.campaignsRun.client, x.campaignsRun.spoc,
+          off("caspaSpocId", x.caspaId.spoc), name(raw), raw.designation,
           raw.department, s.email, s.phone, (s as { phone2?: string | null }).phone2, raw.linkedinUrl, raw.state, raw.district, raw.city, raw.pincode,
+          raw.distanceKm,
           name(raw.handler), x.assignedSales.map((a) => a.name).join("; "), raw.leadStage, raw.callStatus, raw.salesStatus?.label,
           raw.businessUnit?.name, raw.serviceLine?.name, r.mails, r.mails ? (r.mailDelivered ? "Yes" : "No") : "", r.wa,
           r.wa ? (r.waSent ? "Yes" : "No") : "", x.comments.count, x.comments.latest?.text, x.openTasks, raw.createdAt, raw.updatedAt,

@@ -23,6 +23,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { clientScopeWhere, getReportingLineIds, spocScopeWhere } from "@/services/scope.service";
 import { programClientIds, workedClient } from "@/controller/spocClientFilters";
+import { swr } from "@/utils/swrCache";
 
 export const coverageQuery = z.object({
   businessUnitId: z.string().uuid().optional(),
@@ -323,6 +324,20 @@ async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdow
 // ── GET /dashboard/coverage
 export const getCoverage = async (req: Request, res: Response) => {
   const q = req.validatedQuery as CoverageQuery;
+  const { value, asOf, cached } = await swr(coverageKey(req, q, "summary"), () => computeCoverage(req, q));
+  res.json({ success: true, data: { ...value, asOf, cached } });
+};
+
+/**
+ * Who sees the same numbers: everyone whose grant is ALL shares one entry per filter set
+ * (the super-admin "Everyone" view is the 11-second one); anyone narrower gets their own.
+ */
+function coverageKey(req: Request, q: CoverageQuery, what: string) {
+  const wide = req.scope === "ALL";
+  return `cov:${req.user.tenantId}:${what}:${wide ? "*" : req.user.id}:${q.owner === "all" ? "*" : req.user.id}:${JSON.stringify(q)}`;
+}
+
+async function computeCoverage(req: Request, q: CoverageQuery) {
   const clients = await clientWhere(req, q);
   const spocs = await spocWhere(req, q);
 
@@ -396,9 +411,7 @@ export const getCoverage = async (req: Request, res: Response) => {
     }),
   ]);
 
-  res.json({
-    success: true,
-    data: {
+  return {
       clients: {
         total: totalClients,
         withSpoc: clientsWithSpoc,
@@ -493,9 +506,8 @@ export const getCoverage = async (req: Request, res: Response) => {
           spocs: r._count as number,
         }))
         .sort((a, b) => b.spocs - a.spocs),
-    },
-  });
-};
+  };
+}
 
 // ── GET /dashboard/coverage/by — one breakdown, counted properly
 // CASPA drew these as bars you could click to filter the list. Kept, because a number you can
@@ -505,7 +517,21 @@ export const coverageByQuery = coverageQuery.extend({
   limit: z.coerce.number().int().min(1).max(50).default(12),
 });
 
+// the "SPOCs by …" mini charts — cached like the summary (each group-by is seconds on ~300k rows).
+// The builder below writes its answer with res.json in three places; it is handed a stand-in
+// response that keeps the data instead of sending it.
 export const getCoverageBy = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as z.infer<typeof coverageByQuery>;
+  const { value } = await swr(coverageKey(req, q, "by"), async () => {
+    let data: unknown;
+    const keep = { json: (body: { data: unknown }) => ((data = body.data), keep) } as unknown as Response;
+    await buildCoverageBy(req, keep);
+    return data;
+  });
+  res.json({ success: true, data: value });
+};
+
+const buildCoverageBy = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof coverageByQuery>;
   const where = await spocWhere(req, q);
 
@@ -640,7 +666,8 @@ export const getCoverageBy = async (req: Request, res: Response) => {
 export const getCoverageTrends = async (req: Request, res: Response) => {
   type Bucket = { bucket: string; value: number };
   const tenantId = req.user.tenantId;
-  const [messagesByDay, meetingsByMonth, spocsByMonth, financialBands] = await Promise.all([
+  // tenant-wide charts — one entry per tenant, shared by everyone who opens the view
+  const { value } = await swr(`cov:${tenantId}:trends`, () => Promise.all([
     prisma.$queryRaw<Bucket[]>`
       SELECT to_char(date_trunc('day', r."sentAt"), 'YYYY-MM-DD') AS bucket, COUNT(*)::int AS value
         FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
@@ -680,7 +707,8 @@ export const getCoverageTrends = async (req: Request, res: Response) => {
            ORDER BY f."clientId", f.fy DESC
         ) z
       ) y GROUP BY band, ord ORDER BY ord ASC`,
-  ]);
+  ]));
+  const [messagesByDay, meetingsByMonth, spocsByMonth, financialBands] = value;
   res.json({ success: true, data: { messagesByDay, meetingsByMonth, spocsByMonth, financialBands } });
 };
 
