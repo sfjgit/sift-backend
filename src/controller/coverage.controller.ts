@@ -22,7 +22,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { clientScopeWhere, getReportingLineIds, spocScopeWhere } from "@/services/scope.service";
-import { programClientIds, workedClient } from "@/controller/spocClientFilters";
+import { TOKEN_COLS, clientFilterWhere, programClientIds, workedClient } from "@/controller/spocClientFilters";
 import { swr } from "@/utils/swrCache";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
 import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
@@ -39,8 +39,10 @@ export const coverageQuery = z.object({
   segment: z.enum(["it", "nonit", "itexp", "impl", "donor"]).optional(),
   /**
    * The workspace filter panel, whole, as a query string ("cCountry=United+Arab+Emirates&…"),
-   * read with the SPOC list's own rules. Every figure then counts only SPOCs that match — and
-   * only clients with such a SPOC — so a card never shows all of India above a UAE-only grid.
+   * read with the SPOC list's own rules. Every figure then counts only SPOCs that match, so a
+   * card never shows all of India above a UAE-only grid. Clients: a filter on the client itself
+   * (country, state, CSR facts…) picks clients directly, with or without a SPOC; a filter on the
+   * person (no email, stage…) needs a SPOC that matches — see clientWhere().
    * Its own parameter, because the panel's `state` (the SPOC's) is not this endpoint's `state`
    * (the client's).
    */
@@ -61,11 +63,59 @@ function panelWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientSpocWh
   return p;
 }
 
-/** the clients this dashboard is about (with panel filters: those with a SPOC that matches) */
+// Panel filters that describe the CLIENT itself (its address, CSR facts, programmes, stacks…).
+// They pick clients directly — a UAE client with no SPOC yet is still a UAE client (930, not the
+// 552 that have a SPOC). Any other panel filter is about a person, so the client needs a SPOC
+// that matches it.
+const CLIENT_KEYS = new Set<string>([
+  "cCountry", "cState", "cDistrict", "cPincode", "region", "internshipType", "yrIn", "prog", "stacks", "tech",
+  ...Object.keys(TOKEN_COLS),
+]);
+const NO_FILTER = listSpocsQuery.parse({}) as Record<string, unknown>;
+
+/** a SPOC condition that only looks at the client → the same condition on Client, or null */
+function toClientWhere(w: Prisma.ClientSpocWhereInput): Prisma.ClientWhereInput | null {
+  const keys = Object.keys(w);
+  if (keys.length !== 1) return null;
+  if (w.client) return w.client as Prisma.ClientWhereInput;
+  if (w.clientId) return { id: w.clientId as Prisma.StringFilter };
+  if (w.NOT && !Array.isArray(w.NOT)) {
+    const inner = toClientWhere(w.NOT);
+    return inner ? { NOT: inner } : null;
+  }
+  return null;
+}
+
+type ClientPanel = { client: Prisma.ClientWhereInput[]; needsSpoc: boolean } | null;
+const clientPanelMemo = new WeakMap<object, Promise<ClientPanel>>();
+function clientPanel(q: CoverageQuery): Promise<ClientPanel> {
+  if (!q.f) return Promise.resolve(null);
+  let p = clientPanelMemo.get(q);
+  if (!p) {
+    p = (async () => {
+      const panel = listSpocsQuery.parse(Object.fromEntries(new URLSearchParams(q.f))) as Record<string, unknown>;
+      const active = Object.keys(panel).filter(
+        (k) => panel[k] !== undefined && JSON.stringify(panel[k]) !== JSON.stringify(NO_FILTER[k]),
+      );
+      const own = Object.fromEntries(active.filter((k) => CLIENT_KEYS.has(k)).map((k) => [k, panel[k]]));
+      const parts = (await clientFilterWhere({ ...NO_FILTER, ...own } as ListSpocsQuery)).map(toClientWhere);
+      // a shape we can't move onto Client → keep the old, SPOC-based reading
+      if (parts.some((x) => x === null)) return null;
+      return { client: parts as Prisma.ClientWhereInput[], needsSpoc: active.some((k) => !CLIENT_KEYS.has(k)) };
+    })();
+    clientPanelMemo.set(q, p);
+  }
+  return p;
+}
+
+/** the clients this dashboard is about: client filters pick clients; SPOC filters need a matching SPOC */
 async function clientWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientWhereInput> {
   const base = await clientBaseWhere(req, q);
   const panel = await panelWhere(req, q);
-  return panel ? { AND: [base, { spocs: { some: panel } }] } : base;
+  if (!panel) return base;
+  const split = await clientPanel(q);
+  if (!split) return { AND: [base, { spocs: { some: panel } }] };
+  return { AND: [base, ...split.client, ...(split.needsSpoc ? [{ spocs: { some: panel } }] : [])] };
 }
 
 async function clientBaseWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientWhereInput> {
