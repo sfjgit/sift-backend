@@ -43,6 +43,7 @@ import {
 import {
   listSpocs,
   spocFilterOptions,
+  spocSegmentCounts,
   spocStats,
   exportSpocs,
   exportSelectedSpocs,
@@ -86,6 +87,8 @@ router.post("/export", authorize("spocs.export"), validate.body(exportSelectedBo
 router.get("/filter-options", read, spocFilterOptions);
 // one dropdown's values under the other filters — CASPA's faceted filter_options
 router.get("/facet", read, validate.query(facetQuery), spocFacet);
+// the segment tabs' sizes under the filters set
+router.get("/segments", read, validate.query(listSpocsQuery), spocSegmentCounts);
 // CASPA's "Client / SPOC IDs" upload filter (admins + developers; checked in the controller)
 router.post("/id-lists", read, validate.body(idListBody), createIdList);
 // CASPA's WhatsApp filter choices and the summary bar above the table (read only)

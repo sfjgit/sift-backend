@@ -32,6 +32,24 @@ export const AUTH_USER_SELECT = {
   tenant: { select: { status: true } },
 } as const satisfies Prisma.UserSelect;
 
+// The user row, held for a few seconds. A page opens ~30 requests at once and each one would
+// otherwise spend a DB round trip (≈100 ms to Neon) re-reading the same row. A deactivation or
+// role change therefore lands within AUTH_TTL_MS; logout/refresh is unaffected (tokens are
+// checked above on every request).
+const AUTH_TTL_MS = 10_000;
+type AuthRow = Prisma.UserGetPayload<{ select: typeof AUTH_USER_SELECT }>;
+const authRows = new Map<string, { row: AuthRow | null; at: number }>();
+async function loadAuthUser(id: string): Promise<AuthRow | null> {
+  const hit = authRows.get(id);
+  if (hit && Date.now() - hit.at < AUTH_TTL_MS) return hit.row && { ...hit.row };
+  const row = await prisma.user.findUnique({ where: { id }, select: AUTH_USER_SELECT });
+  if (authRows.size > 5000) authRows.clear();
+  authRows.set(id, { row, at: Date.now() });
+  return row && { ...row };
+}
+/** forget a user's cached row — call after changing their role, status or tenant */
+export const forgetAuthUser = (id?: string) => (id ? authRows.delete(id) : authRows.clear());
+
 // ─── Authenticate User ────────────────────────────────────────────────────────
 // JWT contains only { id } — everything else fetched fresh from DB every request.
 // The user lookup runs before any tenant is known (ids are unique everywhere).
@@ -88,10 +106,7 @@ export const authenticateUser = async (
     return;
   }
 
-  const user = await prisma.user.findUnique({
-    where: { id: decoded.id },
-    select: AUTH_USER_SELECT,
-  });
+  const user = await loadAuthUser(decoded.id);
 
   if (!user) {
     res.status(401).json({

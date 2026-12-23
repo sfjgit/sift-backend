@@ -524,7 +524,9 @@ export const listSpocsQuery = z.object({
   mailStage: z.enum(["fresh", "s0", "s1", "s2", "s3", "s4", "s5"]).optional(),
   // CASPA's "Programs (clients)" chips: ?prog=skilling:has&prog=placement:no — one state per programme,
   // read off the client's Skilling Programs / Placement Execution lists
-  prog: csv(z.enum(["skilling:has", "skilling:no", "placement:has", "placement:no"])),
+  prog: csv(z.enum(["skilling:has", "skilling:no", "placement:has", "placement:no", "tech:has", "tech:no", "job:has", "job:no"])),
+  // SL10 — Create Campaign "Clients having Tech Stack & Training Programs" (kaas) / "Tech & Job Stack" (taas)
+  stacks: z.enum(["kaas", "taas"]).optional(),
   // people sharing an address with somebody else — CASPA's "Duplicate email" chip
   duplicateEmail: z
     .enum(["true", "false"])

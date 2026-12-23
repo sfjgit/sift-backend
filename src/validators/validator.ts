@@ -82,11 +82,20 @@ export const optionalText = (max: number) =>
 
 export const optionalId = z.string().uuid().nullable().optional();
 
-// "a,b,c" (or a repeated param) → string[] — multi-select list filters
+// "a,b,c" (or a repeated param) → string[] — multi-select list filters.
+// A value that holds a comma ("Mumbai, Maharashtra, India") comes with it as %2C.
 export const csv = <T extends z.ZodTypeAny>(item: T) =>
   z
     .preprocess(
-      (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(",").filter(Boolean) : v),
+      (v) =>
+        Array.isArray(v)
+          ? v
+          : typeof v === "string"
+            ? v
+                .split(",")
+                .filter(Boolean)
+                .map((s) => s.replace(/%2C/gi, ","))
+            : v,
       z.array(item).max(100),
     )
     .optional();

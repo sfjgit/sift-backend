@@ -22,7 +22,10 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { clientScopeWhere, getReportingLineIds, spocScopeWhere } from "@/services/scope.service";
-import { programClientIds, workedClient } from "@/controller/spocClientFilters";
+import { TOKEN_COLS, clientFilterWhere, programClientIds, workedClient } from "@/controller/spocClientFilters";
+import { swr } from "@/utils/swrCache";
+import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
+import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 
 export const coverageQuery = z.object({
   businessUnitId: z.string().uuid().optional(),
@@ -34,11 +37,88 @@ export const coverageQuery = z.object({
   search: z.string().trim().max(200).optional(),
   /** CASPA's segment tabs — the cards must narrow with the grid, not sit above it saying 47,619 */
   segment: z.enum(["it", "nonit", "itexp", "impl", "donor"]).optional(),
+  /**
+   * The workspace filter panel, whole, as a query string ("cCountry=United+Arab+Emirates&…"),
+   * read with the SPOC list's own rules. Every figure then counts only SPOCs that match, so a
+   * card never shows all of India above a UAE-only grid. Clients: a filter on the client itself
+   * (country, state, CSR facts…) picks clients directly, with or without a SPOC; a filter on the
+   * person (no email, stage…) needs a SPOC that matches — see clientWhere().
+   * Its own parameter, because the panel's `state` (the SPOC's) is not this endpoint's `state`
+   * (the client's).
+   */
+  f: z.string().max(8000).optional(),
 });
 export type CoverageQuery = z.infer<typeof coverageQuery>;
 
-/** the clients this dashboard is about */
+// the panel's filters as a SPOC condition — resolved once per request query, it is asked for often
+const panelMemo = new WeakMap<object, Promise<Prisma.ClientSpocWhereInput | null>>();
+function panelWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientSpocWhereInput | null> {
+  if (!q.f) return Promise.resolve(null);
+  let p = panelMemo.get(q);
+  if (!p) {
+    const panel = listSpocsQuery.parse(Object.fromEntries(new URLSearchParams(q.f)));
+    p = spocListWhere(req, { ...EMPTY_LIST_QUERY, ...panel } as unknown as ListSpocsQuery);
+    panelMemo.set(q, p);
+  }
+  return p;
+}
+
+// Panel filters that describe the CLIENT itself (its address, CSR facts, programmes, stacks…).
+// They pick clients directly — a UAE client with no SPOC yet is still a UAE client (930, not the
+// 552 that have a SPOC). Any other panel filter is about a person, so the client needs a SPOC
+// that matches it.
+const CLIENT_KEYS = new Set<string>([
+  "cCountry", "cState", "cDistrict", "cPincode", "region", "internshipType", "yrIn", "prog", "stacks", "tech",
+  ...Object.keys(TOKEN_COLS),
+]);
+const NO_FILTER = listSpocsQuery.parse({}) as Record<string, unknown>;
+
+/** a SPOC condition that only looks at the client → the same condition on Client, or null */
+function toClientWhere(w: Prisma.ClientSpocWhereInput): Prisma.ClientWhereInput | null {
+  const keys = Object.keys(w);
+  if (keys.length !== 1) return null;
+  if (w.client) return w.client as Prisma.ClientWhereInput;
+  if (w.clientId) return { id: w.clientId as Prisma.StringFilter };
+  if (w.NOT && !Array.isArray(w.NOT)) {
+    const inner = toClientWhere(w.NOT);
+    return inner ? { NOT: inner } : null;
+  }
+  return null;
+}
+
+type ClientPanel = { client: Prisma.ClientWhereInput[]; needsSpoc: boolean } | null;
+const clientPanelMemo = new WeakMap<object, Promise<ClientPanel>>();
+function clientPanel(q: CoverageQuery): Promise<ClientPanel> {
+  if (!q.f) return Promise.resolve(null);
+  let p = clientPanelMemo.get(q);
+  if (!p) {
+    p = (async () => {
+      const panel = listSpocsQuery.parse(Object.fromEntries(new URLSearchParams(q.f))) as Record<string, unknown>;
+      const active = Object.keys(panel).filter(
+        (k) => panel[k] !== undefined && JSON.stringify(panel[k]) !== JSON.stringify(NO_FILTER[k]),
+      );
+      const own = Object.fromEntries(active.filter((k) => CLIENT_KEYS.has(k)).map((k) => [k, panel[k]]));
+      const parts = (await clientFilterWhere({ ...NO_FILTER, ...own } as ListSpocsQuery)).map(toClientWhere);
+      // a shape we can't move onto Client → keep the old, SPOC-based reading
+      if (parts.some((x) => x === null)) return null;
+      return { client: parts as Prisma.ClientWhereInput[], needsSpoc: active.some((k) => !CLIENT_KEYS.has(k)) };
+    })();
+    clientPanelMemo.set(q, p);
+  }
+  return p;
+}
+
+/** the clients this dashboard is about: client filters pick clients; SPOC filters need a matching SPOC */
 async function clientWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientWhereInput> {
+  const base = await clientBaseWhere(req, q);
+  const panel = await panelWhere(req, q);
+  if (!panel) return base;
+  const split = await clientPanel(q);
+  if (!split) return { AND: [base, { spocs: { some: panel } }] };
+  return { AND: [base, ...split.client, ...(split.needsSpoc ? [{ spocs: { some: panel } }] : [])] };
+}
+
+async function clientBaseWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientWhereInput> {
   const owners =
     q.owner === "me"
       ? [req.user.id]
@@ -65,14 +145,16 @@ async function spocWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientS
       : q.owner === "team"
         ? [req.user.id, ...(await getReportingLineIds(req.user.id))]
         : null;
-  return {
+  const base: Prisma.ClientSpocWhereInput = {
     ...(await spocScopeWhere(req.user, req.scope!)),
     isActive: true,
-    client: await clientWhere(req, q),
+    client: await clientBaseWhere(req, q),
     ...(q.businessUnitId && { businessUnitId: q.businessUnitId }),
     ...(q.serviceLineId && { serviceLineId: q.serviceLineId }),
     ...(owners && { handlerId: { in: owners } }),
   };
+  const panel = await panelWhere(req, q);
+  return panel ? { AND: [base, panel] } : base;
 }
 
 /** a contact field that is there — empty string counts as missing, which it is */
@@ -174,6 +256,56 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
     and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientLocation" l WHERE l."clientId" = c.id AND lower(l.state) = lower(${q.state}))`);
   if (q.search) and.push(Prisma.sql`c.name ILIKE ${`%${q.search}%`}`);
 
+  // the panel's filters live in Prisma terms, so they reach SQL as the matching ids. A panel
+  // filter narrows the slice (UAE: 2,371 of 294k), so this is a small set; IN (SELECT unnest)
+  // is a hashed semi-join, not a scan of the array per row.
+  if (q.f) {
+    // The chips and pills keep big slices ("No email" is 157k SPOCs): shipping those ids costs
+    // ~20 s. They are plain column tests, so they are written as SQL here instead — and that is
+    // only trusted when it counts exactly what the list's own filter counts; otherwise the ids.
+    const fast = chipSql(q.f);
+    if (fast) {
+      const sql = Prisma.join([...and, ...fast], " AND ");
+      const [[row], n] = await Promise.all([
+        prisma.$queryRaw<{ k: number }[]>`SELECT count(*)::int AS k FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${sql}`,
+        prisma.clientSpoc.count({ where: await spocWhere(req, q) }),
+      ]);
+      if (row?.k === n) {
+        and.push(...fast);
+        return finishSlice(and, q);
+      }
+    }
+    const ids = (await prisma.clientSpoc.findMany({ where: await spocWhere(req, q), select: { id: true } })).map((r) => r.id);
+    and.push(ids.length ? Prisma.sql`s.id IN (SELECT unnest(${ids}::text[]))` : Prisma.sql`FALSE`);
+  }
+  return finishSlice(and, q);
+}
+
+/** the chip / pill filters as SQL, or null when f holds anything else (see spoc.controller contactChips) */
+const CHIP_KEYS = new Set(["missing", "has", "leadStage", "callPriority"]);
+const CHIP_COL: Record<string, string> = { email: "email", phone: "phone", linkedin: "linkedinUrl", designation: "designation" };
+function chipSql(f: string): Prisma.Sql[] | null {
+  const raw = new URLSearchParams(f);
+  if ([...raw.keys()].some((k) => !CHIP_KEYS.has(k))) return null;
+  const q = listSpocsQuery.parse(Object.fromEntries(raw));
+  const col = (k: string) => Prisma.raw(`s."${CHIP_COL[k]}"`);
+  const blank = (k: string) => Prisma.sql`(${col(k)} IS NULL OR ${col(k)} = '')`;
+  const out: Prisma.Sql[] = [];
+  for (const m of q.missing ?? []) {
+    if (m === "any") out.push(Prisma.sql`(${blank("email")} OR ${blank("phone")} OR ${blank("linkedin")})`);
+    else if (CHIP_COL[m]) out.push(blank(m));
+    else return null;
+  }
+  for (const h of q.has ?? []) {
+    if (!CHIP_COL[h]) return null;
+    out.push(Prisma.sql`(${col(h)} IS NOT NULL AND ${col(h)} <> '')`);
+  }
+  if (q.leadStage?.length) out.push(Prisma.sql`s."leadStage"::text = ANY(${q.leadStage as string[]})`);
+  if (q.callPriority !== undefined) out.push(Prisma.sql`s."callPriority" = ${q.callPriority}`);
+  return out;
+}
+
+function finishSlice(and: Prisma.Sql[], q: CoverageQuery): Prisma.Sql {
   // Segment tabs. Kept identical to segmentWhere() in spoc.controller.ts — the keywords, and
   // the "Telecommunications & Internet Services is never IT" exclusion.
   if (q.segment) {
@@ -323,6 +455,20 @@ async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdow
 // ── GET /dashboard/coverage
 export const getCoverage = async (req: Request, res: Response) => {
   const q = req.validatedQuery as CoverageQuery;
+  const { value, asOf, cached } = await swr(coverageKey(req, q, "summary"), () => computeCoverage(req, q));
+  res.json({ success: true, data: { ...value, asOf, cached } });
+};
+
+/**
+ * Who sees the same numbers: everyone whose grant is ALL shares one entry per filter set
+ * (the super-admin "Everyone" view is the 11-second one); anyone narrower gets their own.
+ */
+function coverageKey(req: Request, q: CoverageQuery, what: string) {
+  const wide = req.scope === "ALL";
+  return `cov:${req.user.tenantId}:${what}:${wide ? "*" : req.user.id}:${q.owner === "all" ? "*" : req.user.id}:${JSON.stringify(q)}`;
+}
+
+async function computeCoverage(req: Request, q: CoverageQuery) {
   const clients = await clientWhere(req, q);
   const spocs = await spocWhere(req, q);
 
@@ -343,6 +489,8 @@ export const getCoverage = async (req: Request, res: Response) => {
     distinctCategories,
     skillingIds,
     placementIds,
+    techIds,
+    jobIds,
   ] = await Promise.all([
     // thirteen SPOC-side figures in one round trip — see spocOnePass() above
     spocOnePass(sliceSql),
@@ -376,12 +524,17 @@ export const getCoverage = async (req: Request, res: Response) => {
     // CASPA's Programs (clients) chips: the client's Skilling Programs / Placement Execution lists
     programClientIds("skilling"),
     programClientIds("placement"),
+    // SL11 — KaaS / TaaS Has / No Tech Stack and Job Stack (a stack report on file)
+    programClientIds("tech"),
+    programClientIds("job"),
   ]);
 
   // "All clients in scope (with or without a SPOC)" — CASPA's own wording for these chips
-  const [withSkilling, withPlacement] = await Promise.all([
+  const [withSkilling, withPlacement, withTech, withJob] = await Promise.all([
     prisma.client.count({ where: { AND: [clients, { id: { in: skillingIds } }] } }),
     prisma.client.count({ where: { AND: [clients, { id: { in: placementIds } }] } }),
+    prisma.client.count({ where: { AND: [clients, { id: { in: techIds } }] } }),
+    prisma.client.count({ where: { AND: [clients, { id: { in: jobIds } }] } }),
   ]);
 
   // names for the ids the group-bys came back with
@@ -396,9 +549,7 @@ export const getCoverage = async (req: Request, res: Response) => {
     }),
   ]);
 
-  res.json({
-    success: true,
-    data: {
+  return {
       clients: {
         total: totalClients,
         withSpoc: clientsWithSpoc,
@@ -437,6 +588,10 @@ export const getCoverage = async (req: Request, res: Response) => {
         withoutSkilling: Math.max(0, totalClients - withSkilling),
         withPlacement,
         withoutPlacement: Math.max(0, totalClients - withPlacement),
+        withTech,
+        withoutTech: Math.max(0, totalClients - withTech),
+        withJob,
+        withoutJob: Math.max(0, totalClients - withJob),
       },
       worked: {
         clients: workedClients,
@@ -493,9 +648,8 @@ export const getCoverage = async (req: Request, res: Response) => {
           spocs: r._count as number,
         }))
         .sort((a, b) => b.spocs - a.spocs),
-    },
-  });
-};
+  };
+}
 
 // ── GET /dashboard/coverage/by — one breakdown, counted properly
 // CASPA drew these as bars you could click to filter the list. Kept, because a number you can
@@ -505,7 +659,21 @@ export const coverageByQuery = coverageQuery.extend({
   limit: z.coerce.number().int().min(1).max(50).default(12),
 });
 
+// the "SPOCs by …" mini charts — cached like the summary (each group-by is seconds on ~300k rows).
+// The builder below writes its answer with res.json in three places; it is handed a stand-in
+// response that keeps the data instead of sending it.
 export const getCoverageBy = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as z.infer<typeof coverageByQuery>;
+  const { value } = await swr(coverageKey(req, q, "by"), async () => {
+    let data: unknown;
+    const keep = { json: (body: { data: unknown }) => ((data = body.data), keep) } as unknown as Response;
+    await buildCoverageBy(req, keep);
+    return data;
+  });
+  res.json({ success: true, data: value });
+};
+
+const buildCoverageBy = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof coverageByQuery>;
   const where = await spocWhere(req, q);
 
@@ -640,7 +808,8 @@ export const getCoverageBy = async (req: Request, res: Response) => {
 export const getCoverageTrends = async (req: Request, res: Response) => {
   type Bucket = { bucket: string; value: number };
   const tenantId = req.user.tenantId;
-  const [messagesByDay, meetingsByMonth, spocsByMonth, financialBands] = await Promise.all([
+  // tenant-wide charts — one entry per tenant, shared by everyone who opens the view
+  const { value } = await swr(`cov:${tenantId}:trends`, () => Promise.all([
     prisma.$queryRaw<Bucket[]>`
       SELECT to_char(date_trunc('day', r."sentAt"), 'YYYY-MM-DD') AS bucket, COUNT(*)::int AS value
         FROM "CampaignRecipient" r JOIN "Campaign" c ON c.id = r."campaignId"
@@ -680,7 +849,8 @@ export const getCoverageTrends = async (req: Request, res: Response) => {
            ORDER BY f."clientId", f.fy DESC
         ) z
       ) y GROUP BY band, ord ORDER BY ord ASC`,
-  ]);
+  ]));
+  const [messagesByDay, meetingsByMonth, spocsByMonth, financialBands] = value;
   res.json({ success: true, data: { messagesByDay, meetingsByMonth, spocsByMonth, financialBands } });
 };
 

@@ -7,6 +7,7 @@ import bcrypt from "bcrypt";
 import crypto from "crypto";
 import { assertOwnRefs, assertSeatAvailable } from "@/services/tenant.service";
 import prisma from "@/utils/prisma/client";
+import { forgetAuthUser } from "@/middleware/auth";
 import { getReportingLineIds, userScopeWhere } from "@/services/scope.service";
 import { buildOrgTree, visibleUserIds } from "@/services/org.service";
 import { logAuthEvent } from "@/services/authLog.service";
@@ -280,6 +281,7 @@ export const updateUser = async (req: Request, res: Response) => {
     return u;
   });
 
+  forgetAuthUser(id); // role / super-admin / department now, not in 10 s
   res.json({ success: true, message: "User updated", data: updated });
 };
 
@@ -309,6 +311,7 @@ export const toggleUser = async (req: Request, res: Response) => {
     ...(isActive ? [] : [prisma.refreshToken.deleteMany({ where: { userId: id } })]),
   ]);
 
+  forgetAuthUser(id); // a deactivated user is locked out on their next request
   await logAuthEvent(id, isActive ? "ACCOUNT_REACTIVATED" : "ACCOUNT_DEACTIVATED", req);
   // left with work on them → their team lead, manager and the user managers are told (bell + email)
   const holding = isActive ? null : await announceLeaver(req.user, id);
