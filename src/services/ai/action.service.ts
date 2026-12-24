@@ -763,13 +763,34 @@ export const planAction = async (
       const e = byPh(String(v ?? ""));
       return e?.kind === kind && e.value ? { id: e.value, name: e.label } : null;
     };
+    // follow the client's other SPOCs only when they all agree — a client worked under KaaS
+    // AND CSR is a real choice, and a SPOC filed under the wrong line lands in the wrong queue
     const common = async (col: "businessUnitId" | "serviceLineId") => {
-      const g = await prisma.clientSpoc.groupBy({ by: [col], where: { clientId: c.id, isActive: true }, _count: { _all: true }, orderBy: { _count: { [col]: "desc" } }, take: 1 });
-      return (g[0]?.[col] as string | null | undefined) ?? null;
+      const g = await prisma.clientSpoc.groupBy({ by: [col], where: { clientId: c.id, isActive: true }, _count: { _all: true }, orderBy: { _count: { [col]: "desc" } } });
+      const ids = g.map((r) => r[col] as string);
+      return { id: ids.length === 1 ? ids[0]! : null, ids };
     };
-    const buId = said(input.businessUnit, "business_unit")?.id ?? (await common("businessUnitId"));
-    const slId = said(input.serviceLine, "service_line")?.id ?? (await common("serviceLineId"));
-    if (!buId || !slId) return { kind: "clarify", message: `Which business unit and service line is the SPOC for? e.g. “B2B, KaaS”.` };
+    const saidBu = said(input.businessUnit, "business_unit")?.id;
+    const saidSl = said(input.serviceLine, "service_line")?.id;
+    const [cBu, cSl] = await Promise.all([saidBu ? null : common("businessUnitId"), saidSl ? null : common("serviceLineId")]);
+    const buId = saidBu ?? cBu?.id ?? null;
+    const slId = saidSl ?? cSl?.id ?? null;
+    if (!buId || !slId) {
+      const names = (rows: { name: string }[]) => rows.map((r) => r.name);
+      const [buNames, slNames] = await Promise.all([
+        buId || !cBu?.ids.length ? [] : prisma.businessUnit.findMany({ where: { id: { in: cBu.ids } }, select: { name: true } }).then(names),
+        slId || !cSl?.ids.length ? [] : prisma.serviceLine.findMany({ where: { id: { in: cSl.ids } }, select: { name: true } }).then(names),
+      ]);
+      const what = !buId && !slId ? "business unit and service line" : !buId ? "business unit" : "service line";
+      const seen = [...buNames, ...slNames];
+      return {
+        kind: "clarify",
+        message: seen.length
+          ? `Which ${what} is ${firstName} for? ${c.name}'s SPOCs are under ${seen.join(", ")}.`
+          : `Which ${what} is ${firstName} for? e.g. “B2B, KaaS”.`,
+        ...(seen.length > 1 && seen.length <= 4 && (buNames.length === 0 || slNames.length === 0) && { options: seen }),
+      };
+    }
     const [bu, sl] = await Promise.all([
       prisma.businessUnit.findFirst({ where: { id: buId }, select: { name: true } }),
       prisma.serviceLine.findFirst({ where: { id: slId }, select: { name: true } }),
