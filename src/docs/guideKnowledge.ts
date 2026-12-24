@@ -63,6 +63,13 @@ Admin (by permission)
 - Edit rule: anyone may FILL an empty field or ADD rows (offices, notes, documents …). Changing or deleting data that is
   already filled is for a super admin only. Daily work (sales status, call status, tasks, meetings, assignments) stays open.
 - Every change is kept: the recycle bin can undo edits and deletes.
+- The AI assistant (the AI box / Ask AI) can DO things for you, but only what your own role allows: assign clients,
+  give SPOCs a new handler, set sales status, correct a SPOC's or client's details, add a note, create a task / call /
+  meeting, add a SPOC, create a client, and (super admins only) delete SPOCs or clients. Say it as an instruction on the
+  record's page ("add a note: wants a call after Pongal", "change his phone to 98450 12345"). It shows exactly what will
+  change and does nothing until you confirm; deletes need the button. It never sends email or WhatsApp, approves or
+  runs the pipeline. Your own change can be undone for an hour (Undo on the "Done" message); after that, the Recycle bin.
+  The My guide tab of the User manual (/manual) lists what the assistant can do for YOUR role.
 - A Person is one human; a SPOC is that person's role at one client. The same person at two clients = two SPOCs, one Person.
 - Every email, phone and LinkedIn of a person is kept in their contact list. A wrong number is marked "wrong" (the next
   working one becomes the main one) — the SPOC stays active. Never delete a contact to "fix" it.
