@@ -13,13 +13,19 @@ import {
   markAllAsRead,
   deleteNotification,
   clearReadNotifications,
+  getMustRead,
+  sendNotice,
+  noticeBodySchema,
 } from "@/controller/notification.controller";
+import { authorize } from "@/middleware/authorize";
 
 const router = Router();
 
 router.use(authenticateUser);
 
 router.get("/", getNotifications);
+router.get("/must-read", getMustRead);
+router.post("/notices", authorize("notices.send"), validate.body(noticeBodySchema), sendNotice);
 router.delete("/", clearReadNotifications);
 router.patch("/read-all", markAllAsRead);
 router.patch("/:id/read", validate.params(idParams), markAsRead);

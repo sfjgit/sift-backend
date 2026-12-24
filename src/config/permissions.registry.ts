@@ -289,6 +289,15 @@ export const MODULES = {
       diagnose: { label: "Run the AI diagnosis", scoped: false, requires: ["support.manage"] },
     },
   },
+  notices: {
+    label: "Notices",
+    group: "Administration",
+    order: 35.9,
+    description: "Everyone receives notices. This grant is for sending them — a must-read notice opens at the person's next login and stays until they press “Got it”.",
+    actions: {
+      send: { label: "Send notices (incl. must-read) to people, a team, a role or everyone", scoped: false },
+    },
+  },
   help: {
     label: "Help & FAQs",
     group: "Administration",

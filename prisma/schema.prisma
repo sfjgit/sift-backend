@@ -271,6 +271,7 @@ enum NotificationType {
   TICKET_UPDATE
   HANDOVER_NEEDED // someone left with clients / SPOCs / tasks on them (25 Nov 2026)
   HANDOVER_DONE // a person's work was handed to you
+  NOTICE // a notice a manager / admin sent to people (25 Dec 2026)
 }
 
 enum NotificationReferenceType {
@@ -1797,6 +1798,9 @@ model Notification {
 
   isRead Boolean   @default(false)
   readAt DateTime?
+  // must-read (25 Dec 2026): opens in a pop-up at login that can't be dismissed until the person
+  // presses "Got it" on it; "mark all read" never clears it
+  priority Boolean @default(false)
 
   createdAt DateTime @default(now())
 
