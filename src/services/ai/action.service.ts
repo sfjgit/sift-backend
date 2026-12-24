@@ -48,7 +48,7 @@ export const ACTION_RE = new RegExp(
     // notes
     String.raw`\b(add|write|leave|put|log|make) (a |an |one )?(quick )?(note|comment)\b|^\s*note( that|:)`,
     // tasks / reminders
-    String.raw`\b(add|create|set( up)?|make|schedule|book) (a |an |one )?(new )?(task|follow[- ]?up|reminder|call|meeting|to-?do)\b|\bremind (me|him|her|them)\b`,
+    String.raw`\b(add|create|set( up)?|make|schedule|book|fix|arrange|plan|organi[sz]e|line up) (a |an |one |the )?(new |quick |short |follow[- ]?up )?(task|follow[- ]?up|reminder|call|meeting|to-?do|visit|demo)\b|\bremind (me|him|her|them)\b|\b(meet|meeting) (with )?(him|her|them|this)\b`,
     // new records
     String.raw`\b(add|create|new|make) (a |an )?(new )?(spoc|contact|person|client|company|account)\b|\badd [A-Z][a-z]+ [A-Z][a-z]+ (as|to)\b`,
     // field edits
@@ -81,6 +81,7 @@ export type ActionType =
   | "update_client"
   | "add_note"
   | "create_task"
+  | "schedule_meeting"
   | "create_spoc"
   | "create_client"
   | "delete_spocs"
@@ -109,6 +110,13 @@ export interface ActionProposal {
   confirmLabel?: string;
   /** where to go after it is done (a new record) */
   openAfter?: "created";
+  /**
+   * schedule_meeting: what was understood, for the booking form the card opens (the form saves
+   * it — POST /meetings — once every mandatory field is there; `calls` is empty)
+   */
+  draft?: Record<string, unknown>;
+  /** mandatory things still to give, in words */
+  missing?: string[];
 }
 
 type Page = { kind: "clients" | "spocs" | "client" | "spoc" | "other"; id?: string };
@@ -230,17 +238,43 @@ const TOOL_DEFS: ToolDef[] = [
     },
   },
   {
-    can: "create a task, call or meeting reminder",
+    can: "schedule a meeting (it asks for what's missing: when, virtual or in person…)",
+    allowed: (p) => !!p["client_notes.create"],
+    tool: {
+      name: "propose_schedule_meeting",
+      description:
+        "Schedule a meeting with a SPOC. Fill ONLY what the person said — never guess a date, time or mode; leave it out and the form asks for it.",
+      input_schema: {
+        type: "object",
+        properties: {
+          target: { type: "string", enum: ["this", "named", "none"], description: "this = the open client / SPOC; named = a {client_N}; none = not said" },
+          client: { type: "string", description: "one {client_N} placeholder (target named)" },
+          spocName: { type: "string", description: "the person met, as said (on a client's page), keep placeholders" },
+          date: DATE,
+          time: { type: "string", description: "HH:MM 24-hour India time, only if said (\"3 pm\" = 15:00)" },
+          mode: { type: "string", enum: ["virtual", "offline"], description: "virtual = online / Teams / Meet / Zoom / call; offline = in person / visit / at their office. Only if said." },
+          link: { type: "string", description: "the meeting link, or for in person the place, only if given" },
+          about: { type: "string", description: "what it is about, in the person's words, if said" },
+          theirPeople: { type: "string", description: "other client-side attendees' names, if said" },
+          ourPeople: { type: "string", description: '"me" and/or {user_N} placeholders who join from our side, if said' },
+        },
+        required: ["target"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    can: "create a task or a call reminder",
     allowed: (p) => !!p["client_notes.create"],
     tool: {
       name: "propose_create_task",
-      description: "Create a task / call / meeting on the open client or SPOC, or on a named client.",
+      description: "Create a task or a call reminder on the open client or SPOC, or on a named client. Meetings → propose_schedule_meeting.",
       input_schema: {
         type: "object",
         properties: {
           target: { type: "string", enum: ["this", "named"] },
           client: { type: "string", description: "one {client_N} placeholder (target named)" },
-          kind: { type: "string", enum: ["TASK", "CALL", "MEETING"] },
+          kind: { type: "string", enum: ["TASK", "CALL"] },
           title: { type: "string", description: "short: what needs doing; keep placeholders as they are" },
           due: DATE,
           time: { type: "string", description: "HH:MM, 24-hour, India time — only if a time was said (\"at 3 pm\" = 15:00)" },
@@ -347,6 +381,7 @@ The user is on: ${page.kind === "clients" ? "the Clients list" : page.kind === "
 "these / them / all" = target page. "this / it / him / her" on a record page = target this. On a client's page, its SPOCs = target client_spocs.
 Names are masked as {placeholders}; use them exactly. "me" / "myself" = "me". Never invent a placeholder.
 Free text (a note, a task title) is the person's own words, trimmed — never add facts.
+Meetings (meet, visit, demo, call scheduled with someone at a time) → propose_schedule_meeting. Never guess what wasn't said: a missing date, time or mode is asked for by the form.
 If the person or the records are unclear, call ask_clarification.`;
 
 const ids = (s: unknown) => (typeof s === "string" ? s.split(",").map((x) => x.trim()).filter(Boolean) : []);
@@ -613,22 +648,97 @@ export const planAction = async (
     });
   }
 
+  if (answer.tool === "propose_schedule_meeting") {
+    // the client and the person: the open SPOC, else a SPOC of the open / named client
+    let clientId: string | null = null;
+    let clientName = "";
+    let spoc: { id: string; name: string } | null = null;
+    if (page.kind === "spoc" && page.id && input.target !== "named") {
+      const s = await prisma.clientSpoc.findFirst({ where: { id: page.id }, select: { id: true, firstName: true, lastName: true, client: { select: { id: true, name: true } } } });
+      if (s) {
+        spoc = { id: s.id, name: `${s.firstName} ${s.lastName ?? ""}`.trim() };
+        clientId = s.client.id;
+        clientName = s.client.name;
+      }
+    } else {
+      const c = input.target === "named" ? await oneClient() : page.kind === "client" && page.id ? await oneClient() : null;
+      if (c) {
+        clientId = c.id;
+        clientName = c.name;
+        const people = await prisma.clientSpoc.findMany({ where: { clientId: c.id, isActive: true }, select: { id: true, firstName: true, lastName: true }, take: 500 });
+        const said = text(input.spocName, 120)?.toLowerCase();
+        const words = said ? said.split(/\s+/).filter((w) => w.length > 1) : [];
+        const hits = words.length
+          ? people.filter((p) => words.every((w) => `${p.firstName} ${p.lastName ?? ""}`.toLowerCase().includes(w)))
+          : people.length === 1
+            ? people
+            : [];
+        if (hits.length === 1) spoc = { id: hits[0]!.id, name: `${hits[0]!.firstName} ${hits[0]!.lastName ?? ""}`.trim() };
+      }
+    }
+    const date = dateOf(input.date);
+    const time = typeof input.time === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(input.time.trim()) ? input.time.trim().padStart(5, "0") : null;
+    const mode = input.mode === "virtual" || input.mode === "offline" ? input.mode : null;
+    const about = text(input.about, 300);
+    const ours = input.ourPeople ? await people(input.ourPeople) : [];
+    const draft: Record<string, unknown> = {
+      ...(clientId && { clientId, clientName }),
+      ...(spoc && { spocId: spoc.id, spocLabel: spoc.name }),
+      ...((date || time) && { when: `${date ?? ""}T${time ?? ""}` }),
+      ...(mode && { mode }),
+      ...(text(input.link, 500) && { link: text(input.link, 500) }),
+      title: about ? about.charAt(0).toUpperCase() + about.slice(1) : spoc ? `Meeting with ${spoc.name}` : "",
+      ...(text(input.theirPeople, 500) && { clientNames: text(input.theirPeople, 500) }),
+      ...(ours.length && { sfjAttendeeIds: [...new Set([user.id, ...ours.map((p) => p.id)])] }),
+    };
+    const missing = [
+      !spoc && (clientId ? `which person at ${clientName}` : "who you are meeting"),
+      !date && "the date",
+      !time && "the time",
+      !mode && "virtual or in person",
+    ].filter((x): x is string => !!x);
+    const got = [
+      spoc && `with ${spoc.name}${clientName ? ` (${clientName})` : ""}`,
+      date && `on ${date}`,
+      time && `at ${time}`,
+      mode && (mode === "virtual" ? "virtual" : "in person"),
+    ].filter(Boolean);
+    const optional = `Optional: ${mode === "offline" ? "the place" : "the meeting link"}, who else joins, the category.`;
+    return {
+      kind: "action",
+      message: missing.length
+        ? `${got.length ? `Got it — ${got.join(", ")}. ` : ""}To book it I still need ${missing.join(", ")}. ${optional} Fill them in below, or just tell me (e.g. “tomorrow 3 pm, online”).`
+        : `Here's the meeting — ${got.join(", ")}. ${optional} Check it and press Book meeting.`,
+      proposal: {
+        type: "schedule_meeting",
+        title: spoc ? `Meeting with ${spoc.name}` : "New meeting",
+        detail: "Nothing is booked until you press Book meeting.",
+        count: 1,
+        sample: [],
+        body: {},
+        calls: [],
+        draft,
+        missing,
+      },
+    };
+  }
+
   if (answer.tool === "propose_create_task") {
     const c = await oneClient();
     if (!c) return { kind: "clarify", message: "Which client is it for? Open it, or name it." };
     const title = text(input.title, 300);
     if (!title) return { kind: "clarify", message: "What needs doing?" };
-    const kind = input.kind === "CALL" || input.kind === "MEETING" ? input.kind : "TASK";
+    const kind = input.kind === "CALL" ? "CALL" : "TASK";
     const due = dateOf(input.due);
     const tm = typeof input.time === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(input.time.trim()) ? input.time.trim().padStart(5, "0") : null;
     const who = input.assignee ? (await people(input.assignee))[0] : { id: user.id, name: "you" };
     if (!who) return { kind: "clarify", message: "Who should do it? Say a name, or “me”." };
     const on = c.spocName ? `${c.spocName} (${c.name})` : c.name;
-    const word = kind === "CALL" ? "call" : kind === "MEETING" ? "meeting" : "task";
+    const word = kind === "CALL" ? "call" : "task";
     return action(`Ready to create a ${word} on ${on}. Check and confirm.`, {
       type: "create_task",
       title: `New ${word}: ${title}`,
-      detail: `On ${on} · for ${who.name}${due ? ` · ${kind === "MEETING" ? "on" : "due"} ${due}${tm ? ` at ${tm}` : ""}` : " · no date"}${kind === "MEETING" ? " · mode, link and attendees you add in the meeting form" : ""}`,
+      detail: `On ${on} · for ${who.name}${due ? ` · due ${due}${tm ? ` at ${tm}` : ""}` : " · no date"}`,
       count: 1,
       sample: [],
       calls: [
