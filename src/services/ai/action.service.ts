@@ -243,6 +243,7 @@ const TOOL_DEFS: ToolDef[] = [
           kind: { type: "string", enum: ["TASK", "CALL", "MEETING"] },
           title: { type: "string", description: "short: what needs doing; keep placeholders as they are" },
           due: DATE,
+          time: { type: "string", description: "HH:MM, 24-hour, India time — only if a time was said (\"at 3 pm\" = 15:00)" },
           assignee: { type: "string", description: '"me" (default) or one {user_N} placeholder' },
         },
         required: ["target", "title"],
@@ -619,6 +620,7 @@ export const planAction = async (
     if (!title) return { kind: "clarify", message: "What needs doing?" };
     const kind = input.kind === "CALL" || input.kind === "MEETING" ? input.kind : "TASK";
     const due = dateOf(input.due);
+    const tm = typeof input.time === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(input.time.trim()) ? input.time.trim().padStart(5, "0") : null;
     const who = input.assignee ? (await people(input.assignee))[0] : { id: user.id, name: "you" };
     if (!who) return { kind: "clarify", message: "Who should do it? Say a name, or “me”." };
     const on = c.spocName ? `${c.spocName} (${c.name})` : c.name;
@@ -626,14 +628,14 @@ export const planAction = async (
     return action(`Ready to create a ${word} on ${on}. Check and confirm.`, {
       type: "create_task",
       title: `New ${word}: ${title}`,
-      detail: `On ${on} · for ${who.name}${due ? ` · due ${due}` : " · no due date"}`,
+      detail: `On ${on} · for ${who.name}${due ? ` · ${kind === "MEETING" ? "on" : "due"} ${due}${tm ? ` at ${tm}` : ""}` : " · no date"}${kind === "MEETING" ? " · mode, link and attendees you add in the meeting form" : ""}`,
       count: 1,
       sample: [],
       calls: [
         {
           method: "POST",
           path: `/clients/${c.id}/tasks`,
-          body: { kind, title, ...(due && { dueAt: `${due}T10:00:00+05:30` }), ...(who.id !== user.id && { assigneeId: who.id }), ...(c.spocId && { spocId: c.spocId }) },
+          body: { kind, title, ...(due && { dueAt: `${due}T${tm ?? "10:00"}:00+05:30` }), ...(who.id !== user.id && { assigneeId: who.id }), ...(c.spocId && { spocId: c.spocId }) },
         },
       ],
     });
