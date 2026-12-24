@@ -166,7 +166,7 @@ export const MODULES = {
     group: "Insights",
     order: 22,
     description:
-      "Read-only AI: Command mode opens pages for you, Canvas builds reports. It can never change data, for any role.",
+      "Command mode opens pages, answers and proposes changes — only what the person's own role allows, and nothing changes until they confirm (deletes: a button press, never a typed yes). Canvas builds reports.",
     actions: {
       command_use: { label: "Use command mode", scoped: false },
       canvas_use: { label: "Use AI Canvas (beta)", scoped: false, requires: ["reports.read"] },
