@@ -7,7 +7,7 @@ import { CallStatus, Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { swr } from "@/utils/swrCache";
 import { assertFillOnly, assertSuperAdmin } from "@/services/editLock.service";
-import { getReportingLineIds, isUserInScope, spocScopeWhere } from "@/services/scope.service";
+import { getReportingLineIds, isUserInScope, ownedSpocWhere, spocScopeSql, spocScopeWhere } from "@/services/scope.service";
 import { assertLookupIds, assertLookups } from "@/services/lookup.service";
 import { logClientActivity } from "@/services/clientActivity.service";
 import { toNameKey } from "@/utils/names";
@@ -488,9 +488,6 @@ export const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Pris
             { callStatus: { in: q.callStatus.filter((c) => c !== "NONE") as CallStatus[] } },
           ],
         }),
-        // phone app's Mine / My team
-        ...(q.handledBy === "me" && { handlerId: req.user.id }),
-        ...(q.handledBy === "team" && { handlerId: { in: [req.user.id, ...(await getReportingLineIds(req.user.id))] } }),
         // (the contact chips are applied in contactChips above)
         ...(q.businessUnitId?.length && { businessUnitId: { in: q.businessUnitId } }),
         ...(q.serviceLineId?.length && { serviceLineId: { in: q.serviceLineId } }),
@@ -513,6 +510,9 @@ export const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Pris
         }),
       },
       dataFlagWhere(q.dataFlag),
+      // Mine / My team: SPOCs they handle — for an Associate, the SPOCs of their assigned clients
+      ...(q.handledBy === "me" ? [ownedSpocWhere(req.scope, [req.user.id])] : []),
+      ...(q.handledBy === "team" ? [ownedSpocWhere(req.scope, [req.user.id, ...(await getReportingLineIds(req.user.id))])] : []),
     ],
 });
 
@@ -596,9 +596,8 @@ export const spocFilterOptions = async (req: Request, res: Response) => {
 };
 
 async function computeFilterOptions(req: Request) {
-  const scope = await spocScopeWhere(req.user, req.scope!);
-  const ids = (scope as { handlerId?: { in: string[] } }).handlerId?.in ?? null;
-  const mine = ids ? Prisma.sql`AND s."handlerId" = ANY(${ids})` : Prisma.empty;
+  const scope = await spocScopeSql(req.user, req.scope!);
+  const mine = scope ? Prisma.sql`AND ${scope}` : Prisma.empty;
 
   const rows = await prisma.$queryRaw<{ dim: string; value: string; n: number }[]>`
     WITH scoped AS (

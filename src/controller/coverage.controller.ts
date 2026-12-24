@@ -21,7 +21,7 @@ import { Request, Response } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
-import { clientScopeWhere, getReportingLineIds, spocScopeWhere } from "@/services/scope.service";
+import { associateSpocSql, clientScopeWhere, getReportingLineIds, ownedSpocWhere, resolveScopeUserIds, spocScopeWhere } from "@/services/scope.service";
 import { TOKEN_COLS, clientFilterWhere, programClientIds, workedClient } from "@/controller/spocClientFilters";
 import { swr } from "@/utils/swrCache";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
@@ -146,12 +146,11 @@ async function spocWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientS
         ? [req.user.id, ...(await getReportingLineIds(req.user.id))]
         : null;
   const base: Prisma.ClientSpocWhereInput = {
-    ...(await spocScopeWhere(req.user, req.scope!)),
+    AND: [await spocScopeWhere(req.user, req.scope!), ...(owners ? [ownedSpocWhere(req.scope, owners)] : [])],
     isActive: true,
     client: await clientBaseWhere(req, q),
     ...(q.businessUnitId && { businessUnitId: q.businessUnitId }),
     ...(q.serviceLineId && { serviceLineId: q.serviceLineId }),
-    ...(owners && { handlerId: { in: owners } }),
   };
   const panel = await panelWhere(req, q);
   return panel ? { AND: [base, panel] } : base;
@@ -218,8 +217,8 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
         ? [req.user.id, ...(await getReportingLineIds(req.user.id))]
         : null;
   // the same ids the Prisma scope builders use
-  const spocScope = await spocScopeWhere(req.user, req.scope!);
-  const scopeIds = (spocScope as { handlerId?: { in: string[] } }).handlerId?.in ?? null;
+  const scopeIds = await resolveScopeUserIds(req.user, req.scope!);
+  const associate = req.scope === "ASSIGNED_CLIENTS";
 
   const and: Prisma.Sql[] = [
     Prisma.sql`s."isActive" = true`,
@@ -229,7 +228,10 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
     // "SPOCs 47,620" directly above a grid that says 47,619
     Prisma.sql`(s."dataFlag" IS NULL OR s."dataFlag" <> 'BOTH_WRONG')`,
   ];
-  if (scopeIds) {
+  if (scopeIds && associate) {
+    // spocScopeWhere for a CASPA Associate (scope.service.ts associateSpocWhere)
+    and.push(associateSpocSql(scopeIds));
+  } else if (scopeIds) {
     // clientScopeWhere: assigned to it, created it, or owns one of its SPOCs
     and.push(Prisma.sql`s."handlerId" = ANY(${scopeIds})`);
     and.push(Prisma.sql`(
@@ -238,7 +240,9 @@ async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql>
       OR EXISTS (SELECT 1 FROM "ClientSpoc" sx WHERE sx."clientId" = c.id AND sx."handlerId" = ANY(${scopeIds}))
     )`);
   }
-  if (owners) {
+  if (owners && associate) {
+    and.push(associateSpocSql(owners));
+  } else if (owners) {
     and.push(Prisma.sql`s."handlerId" = ANY(${owners})`);
     and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a."userId" = ANY(${owners}) AND a."endedAt" IS NULL)`);
   }

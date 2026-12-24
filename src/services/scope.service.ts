@@ -42,6 +42,15 @@ export const resolveScopeUserIds = async (
     case "REPORTING_LINE":
       return [user.id, ...(await getReportingLineIds(user.id))];
 
+    // CASPA b2ispoc_getVisibleUserIds: the user, plus the people they lead / manage
+    case "ASSIGNED_CLIENTS": {
+      const rows = await prisma.user.findMany({
+        where: { isActive: true, OR: [{ teamLeadId: user.id }, { reportingToId: user.id }] },
+        select: { id: true },
+      });
+      return [user.id, ...rows.map((r) => r.id)];
+    }
+
     case "DEPARTMENT": {
       if (!user.departmentId) return [user.id];
       const rows = await prisma.user.findMany({
@@ -102,13 +111,64 @@ export const userScopeWhere = async (
   return ids ? { id: { in: ids } } : {};
 };
 
+// ── CASPA usertype 35 ("Associate") — combined_spoc_dashboard1.php, b2ispoc_buildUserScopeFor():
+//   * the client's assign_to holds the user (sift: ClientAssignment role DEVELOPER), whoever added the SPOC
+//   * CSR line only ($CSR_ONLY_USER_TYPES). B2B ("Enterprise") also needs the client tagged CSR-NEW
+//     (b2ispoc_entClientCond); B2I SPOCs with no service line count under every line, so under CSR too
+//   * the SPOC's e-mail validated good ($VALIDATION_GOOD_USER_TYPES)
+// One AND key, so callers that spread it next to their own client / OR keys cannot overwrite it.
+export const associateSpocWhere = (ids: string[]): Prisma.ClientSpocWhereInput => ({
+  AND: [
+    {
+      emailStatus: "GOOD",
+      client: { assignments: { some: { userId: { in: ids }, role: "DEVELOPER", endedAt: null } } },
+    },
+    {
+      OR: [
+        {
+          businessUnit: { code: "B2B" },
+          serviceLine: { code: "CSR" },
+          slDefaulted: false,
+          client: { company: { subCategory: { contains: "csr-new", mode: "insensitive" } } },
+        },
+        { businessUnit: { code: "B2G" }, serviceLine: { code: "CSR" }, slDefaulted: false },
+        { businessUnit: { code: "B2I" }, OR: [{ serviceLine: { code: "CSR" } }, { slDefaulted: true }] },
+      ],
+    },
+  ],
+});
+
+/** the same rule as SQL on "ClientSpoc" s / "Client" c, for the raw-SQL counters */
+export const associateSpocSql = (ids: string[]): Prisma.Sql => Prisma.sql`(
+  s."emailStatus" = 'GOOD'
+  AND EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = s."clientId" AND a."userId" = ANY(${ids})
+              AND a.role = 'DEVELOPER' AND a."endedAt" IS NULL)
+  AND EXISTS (SELECT 1 FROM "BusinessUnit" b, "ServiceLine" l WHERE b.id = s."businessUnitId" AND l.id = s."serviceLineId" AND (
+        (b.code = 'B2B' AND l.code = 'CSR' AND NOT s."slDefaulted"
+          AND EXISTS (SELECT 1 FROM "ClientRegistration" cc WHERE cc."clientId" = s."clientId" AND cc."subCategory" ILIKE '%csr-new%'))
+     OR (b.code = 'B2G' AND l.code = 'CSR' AND NOT s."slDefaulted")
+     OR (b.code = 'B2I' AND (l.code = 'CSR' OR s."slDefaulted"))))
+)`;
+
 export const spocScopeWhere = async (
   user: ScopeUser,
   scope: PermissionScope,
 ): Promise<Prisma.ClientSpocWhereInput> => {
   const ids = await resolveScopeUserIds(user, scope);
+  if (ids && scope === "ASSIGNED_CLIENTS") return associateSpocWhere(ids);
   return ids ? { handlerId: { in: ids } } : {};
 };
+
+/** spocScopeWhere as a SQL condition on "ClientSpoc" s; null = no limit */
+export const spocScopeSql = async (user: ScopeUser, scope: PermissionScope): Promise<Prisma.Sql | null> => {
+  const ids = await resolveScopeUserIds(user, scope);
+  if (!ids) return null;
+  return scope === "ASSIGNED_CLIENTS" ? associateSpocSql(ids) : Prisma.sql`s."handlerId" = ANY(${ids})`;
+};
+
+/** "Mine" / "My team" for these people: SPOCs they handle, or for an Associate the SPOCs of their assigned clients */
+export const ownedSpocWhere = (scope: unknown, ids: string[]): Prisma.ClientSpocWhereInput =>
+  scope === "ASSIGNED_CLIENTS" ? associateSpocWhere(ids) : { handlerId: { in: ids } };
 
 // access: assigned to it, created it, or can see any of its SPOCs
 export const clientScopeWhere = async (
@@ -116,6 +176,9 @@ export const clientScopeWhere = async (
   scope: PermissionScope,
 ): Promise<Prisma.ClientWhereInput> => {
   const ids = await resolveScopeUserIds(user, scope);
+  // Associate: the clients whose "assign to" they are (CASPA b2ispoc_clientScopeCols → assign_to)
+  if (ids && scope === "ASSIGNED_CLIENTS")
+    return { AND: [{ assignments: { some: { userId: { in: ids }, role: "DEVELOPER", endedAt: null } } }] }; // one AND key: see associateSpocWhere
   return ids
     ? {
         OR: [

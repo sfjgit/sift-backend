@@ -43,6 +43,9 @@ enum PermissionScope {
   DEPARTMENT
   BU
   ALL
+  /// CASPA usertype 35 ("Associate"): every SPOC of the clients whose "assign to" (ClientAssignment
+  /// role DEVELOPER) is the user or their team, CSR line only, validated e-mail only. See scope.service.ts.
+  ASSIGNED_CLIENTS
 }
 
 enum ClientStatus {
@@ -968,6 +971,9 @@ model ClientSpoc {
   businessUnit   BusinessUnit @relation(fields: [businessUnitId], references: [id])
   serviceLineId  String
   serviceLine    ServiceLine  @relation(fields: [serviceLineId], references: [id])
+  /// CASPA left the service line blank (category_1 empty / not CSR-KaaS-TaaS), so the migration filed it
+  /// under the BU's default. CASPA shows such B2I SPOCs under every line, so the Associate scope does too.
+  slDefaulted    Boolean      @default(false)
 
   sourceId      String?
   source        Lookup? @relation("SpocSource", fields: [sourceId], references: [id])
