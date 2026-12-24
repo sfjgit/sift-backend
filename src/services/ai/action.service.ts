@@ -278,6 +278,7 @@ const TOOL_DEFS: ToolDef[] = [
           title: { type: "string", description: "short: what needs doing; keep placeholders as they are" },
           due: DATE,
           time: { type: "string", description: "HH:MM, 24-hour, India time — only if a time was said (\"at 3 pm\" = 15:00)" },
+          noDate: { type: "boolean", description: "true only when they said it has no date / no deadline" },
           assignee: { type: "string", description: '"me" (default) or one {user_N} placeholder' },
         },
         required: ["target", "title"],
@@ -316,10 +317,15 @@ const TOOL_DEFS: ToolDef[] = [
     allowed: (p) => !!p["clients.create"],
     tool: {
       name: "propose_create_client",
-      description: "Create a new client (company). A name that is a {client_N} placeholder already exists.",
+      description: "Create a new client — a company, a government body or a college / university. A name that is a {client_N} placeholder already exists.",
       input_schema: {
         type: "object",
-        properties: { name: { type: "string" }, website: { type: "string" }, groupName: { type: "string" } },
+        properties: {
+          name: { type: "string" },
+          type: { type: "string", enum: ["company", "government", "institution"], description: "only if said or unmistakable from the name (\"… University\", \"Ministry of …\", \"… Pvt Ltd\"); never guess" },
+          website: { type: "string" },
+          groupName: { type: "string" },
+        },
         required: ["name"],
         additionalProperties: false,
       },
@@ -382,6 +388,7 @@ The user is on: ${page.kind === "clients" ? "the Clients list" : page.kind === "
 Names are masked as {placeholders}; use them exactly. "me" / "myself" = "me". Never invent a placeholder.
 Free text (a note, a task title) is the person's own words, trimmed — never add facts.
 Meetings (meet, visit, demo, call scheduled with someone at a time) → propose_schedule_meeting. Never guess what wasn't said: a missing date, time or mode is asked for by the form.
+For EVERY action: fill a field only with what was said or is unmistakable — never invent a date, a type, a person, a business unit or a value. Leave it out; the app asks for what is required and says what is optional. These are real sales records.
 If the person or the records are unclear, call ask_clarification.`;
 
 const ids = (s: unknown) => (typeof s === "string" ? s.split(",").map((x) => x.trim()).filter(Boolean) : []);
@@ -733,6 +740,9 @@ export const planAction = async (
     const tm = typeof input.time === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(input.time.trim()) ? input.time.trim().padStart(5, "0") : null;
     const who = input.assignee ? (await people(input.assignee))[0] : { id: user.id, name: "you" };
     if (!who) return { kind: "clarify", message: "Who should do it? Say a name, or “me”." };
+    // a reminder without a date never comes up — ask, unless they said it has none
+    if (!due && input.noDate !== true)
+      return { kind: "clarify", message: `When is the ${kind === "CALL" ? "call" : "task"} due? e.g. “Friday”, “tomorrow 3 pm” — or “no date”.`, options: ["Today", "Tomorrow", "No date"] };
     const on = c.spocName ? `${c.spocName} (${c.name})` : c.name;
     const word = kind === "CALL" ? "call" : "task";
     return action(`Ready to create a ${word} on ${on}. Check and confirm.`, {
@@ -827,17 +837,24 @@ export const planAction = async (
     const existing = raw ? byPh(raw) : undefined;
     if (existing?.kind === "client") return { kind: "rejected", message: `There is already a client called ${existing.label}. Open it instead of creating a copy.` };
     const name = raw ? unmask(raw).slice(0, 200) : undefined;
-    if (!name) return { kind: "clarify", message: "What is the company called?" };
+    if (!name) return { kind: "clarify", message: "What is the client called?" };
+    // what it IS decides its business unit and which fields it gets — never defaulted
+    const TYPES = { company: ["COMPANY", "B2B"], government: ["GOVERNMENT", "B2G"], institution: ["INSTITUTION", "B2I"] } as const;
+    const type = typeof input.type === "string" && input.type in TYPES ? TYPES[input.type as keyof typeof TYPES] : null;
+    if (!type)
+      return { kind: "clarify", message: `Is ${name} a company, a government body or a college / university?`, options: ["A company", "A government body", "A college / university"] };
+    const [entityType, buName] = type;
+    const bu = await prisma.businessUnit.findFirst({ where: { name: buName }, select: { id: true } });
     let website = text(input.website, 300);
     if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
     const groupName = text(input.groupName, 150);
     return action(`Ready to create the client ${name}. Check and confirm.`, {
       type: "create_client",
       title: `Create the client ${name}`,
-      detail: "It starts as a new client; add its SPOCs and details on its page.",
+      detail: "It starts as a new client. Optional, on its page after: website, SPOCs, the rest of its details.",
       count: 1,
-      sample: [website && `Website: ${website}`, groupName && `Group: ${groupName}`].filter((x): x is string => !!x),
-      calls: [{ method: "POST", path: "/clients", body: { name, ...(website && { website }), ...(groupName && { groupName }) } }],
+      sample: [`Type: ${entityType === "COMPANY" ? "Company" : entityType === "GOVERNMENT" ? "Government body" : "Institution"}`, `Business unit: ${buName}`, website && `Website: ${website}`, groupName && `Group: ${groupName}`].filter((x): x is string => !!x),
+      calls: [{ method: "POST", path: "/clients", body: { name, entityType, ...(bu && { businessUnitId: bu.id }), ...(website && { website }), ...(groupName && { groupName }) } }],
       openAfter: "created",
     });
   }
