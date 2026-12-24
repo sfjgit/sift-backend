@@ -55,6 +55,7 @@ router.delete(
 );
 // D8 — CASPA B2G "Add MQL" (with its PDF) + "🎯 My MQL"; access is checked in the controller
 router.get("/mql", authorize("spocs.read"), validate.query(mqlQuery), listMql);
-router.post("/mql", authorize("spocs.read"), singleFile, validate.body(mqlBody), createMql);
+// recording an MQL is a lead mark, like MQL / SQL on a SPOC: spocs.update (was read-only access)
+router.post("/mql", authorize("spocs.update"), singleFile, validate.body(mqlBody), createMql);
 router.get("/mql/:id/file", authorize("spocs.read"), validate.params(idParams), mqlFile);
 export default router;
