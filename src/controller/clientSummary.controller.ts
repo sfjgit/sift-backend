@@ -59,7 +59,33 @@ export interface SummaryRow {
   whatsapp: number;
 }
 
-const buildRows = async (req: Request, q: SummaryQuery) => {
+/** sorts the cached counts (and names) answer — only the page's rows then load their details */
+const COUNT_SORTS = new Set<(typeof SORTS)[number]>([
+  "spocs", "withEmail", "withMobile", "withBoth", "campaigns", "whatsapp", "skilling", "placement", "clientName",
+]);
+
+/**
+ * The summary rows. Counts come for every client of the slice (one GROUP BY each); the client
+ * details (sales, location, CSR…) load in batches, and when the order is by a count only for the
+ * rows asked for — on the Everyone view that is 50 of ~48k clients (31 s → a few seconds).
+ * `window` = the rows wanted after sorting (a page); omitted = all of them (export).
+ */
+/** one client of the slice with its counts — the part of a row that needs the whole slice */
+interface BaseRow {
+  id: string;
+  name: string;
+  spocs: number;
+  withEmail: number;
+  withMobile: number;
+  withBoth: number;
+  campaigns: number;
+  whatsapp: number;
+  skilling: number;
+  placement: number;
+}
+
+/** every client of the slice with its counts: four GROUP BYs, then reach and names side by side */
+const computeBase = async (req: Request, q: SummaryQuery): Promise<BaseRow[]> => {
   const where = await spocListWhere(req, { ...EMPTY_LIST_QUERY, ...q } as unknown as ListSpocsQuery);
   const count = (w?: Prisma.ClientSpocWhereInput) =>
     prisma.clientSpoc.groupBy({ by: ["clientId"], where: w ? { AND: [where, w] } : where, _count: { _all: true } });
@@ -70,20 +96,105 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
     count({ AND: [present("email"), present("phone")] }),
   ]);
   const ids = all.map((r) => r.clientId);
-  if (!ids.length) return { rows: [] as SummaryRow[], totalSpocs: 0 };
+  if (!ids.length) return [];
   const map = (rs: typeof all) => new Map(rs.map((r) => [r.clientId, r._count._all]));
   const [emM, mobM, bothM] = [map(em), map(mob), map(both)];
 
   // campaigns / WhatsApp over every SPOC of the client the asker may see (CASPA
-  // b2ispoc_attachClientCampaignCounts), not just the filtered ones
-  const scoped = await prisma.clientSpoc.findMany({
-    where: { AND: [await spocListWhere(req, EMPTY_LIST_QUERY), { clientId: { in: ids } }] },
-    select: { id: true },
+  // b2ispoc_attachClientCampaignCounts), not just the filtered ones. Someone who sees every SPOC
+  // needs no SPOC list: the client ids join straight in. The ids always travel as ONE array
+  // parameter — an IN list of 300k breaks Postgres' bind-parameter limit.
+  const reachOf = async (): Promise<{ id: string; camps: bigint; wa: bigint }[]> => {
+    if (req.scope === "ALL")
+      return prisma.$queryRaw`
+        SELECT s."clientId" AS id,
+               COUNT(DISTINCT r."campaignId") FILTER (WHERE c.channel = 'EMAIL') AS camps,
+               COUNT(*) FILTER (WHERE c.channel = 'WHATSAPP' AND r."sentAt" IS NOT NULL) AS wa
+        FROM unnest(${ids}::text[]) AS k(id)
+        JOIN "ClientSpoc" s ON s."clientId" = k.id
+        JOIN "CampaignRecipient" r ON r."spocId" = s.id
+        JOIN "Campaign" c ON c.id = r."campaignId"
+        GROUP BY 1`;
+    const scopeWhere = await spocListWhere(req, EMPTY_LIST_QUERY);
+    const out: { id: string; camps: bigint; wa: bigint }[] = [];
+    for (let i = 0; i < ids.length; i += 5000) {
+      const spocIds = (
+        await prisma.clientSpoc.findMany({
+          where: { AND: [scopeWhere, { clientId: { in: ids.slice(i, i + 5000) } }] },
+          select: { id: true },
+        })
+      ).map((x) => x.id);
+      if (!spocIds.length) continue;
+      out.push(
+        ...(await prisma.$queryRaw<{ id: string; camps: bigint; wa: bigint }[]>`
+          SELECT s."clientId" AS id,
+                 COUNT(DISTINCT r."campaignId") FILTER (WHERE c.channel = 'EMAIL') AS camps,
+                 COUNT(*) FILTER (WHERE c.channel = 'WHATSAPP' AND r."sentAt" IS NOT NULL) AS wa
+          FROM "CampaignRecipient" r
+          JOIN "Campaign" c ON c.id = r."campaignId"
+          JOIN "ClientSpoc" s ON s.id = r."spocId"
+          WHERE r."spocId" = ANY(${spocIds})
+          GROUP BY 1`),
+      );
+    }
+    return out;
+  };
+  const [reach, light] = await Promise.all([
+    reachOf(),
+    // names (the tie-break) and programme counts, for every client
+    prisma.$queryRaw<{ id: string; name: string; skilling: number; placement: number }[]>`
+      SELECT c.id, c.name,
+             COALESCE(CASE WHEN jsonb_typeof(cs."skillingPrograms") = 'array'
+                           THEN jsonb_array_length(cs."skillingPrograms") END, 0)::int AS skilling,
+             COALESCE(CASE WHEN jsonb_typeof(cs."placementPrograms") = 'array'
+                           THEN jsonb_array_length(cs."placementPrograms") END, 0)::int AS placement
+        FROM unnest(${ids}::text[]) AS k(id)
+        JOIN "Client" c ON c.id = k.id
+        LEFT JOIN "ClientCsr" cs ON cs."clientId" = c.id`,
+  ]);
+  const reachM = new Map(reach.map((r) => [r.id, r]));
+  const lightM = new Map(light.map((l) => [l.id, l]));
+  return all.map((g) => {
+    const r = reachM.get(g.clientId);
+    const l = lightM.get(g.clientId);
+    return {
+      id: g.clientId,
+      name: l?.name ?? "—",
+      spocs: g._count._all,
+      withEmail: emM.get(g.clientId) ?? 0,
+      withMobile: mobM.get(g.clientId) ?? 0,
+      withBoth: bothM.get(g.clientId) ?? 0,
+      campaigns: r ? Number(r.camps) : 0,
+      whatsapp: r ? Number(r.wa) : 0,
+      skilling: l?.skilling ?? 0,
+      placement: l?.placement ?? 0,
+    };
   });
-  const spocIds = scoped.map((s) => s.id);
-  const [clients, reach] = await Promise.all([
+};
+
+/**
+ * The summary rows. The counts cover every client of the slice (cached a couple of minutes per
+ * person and slice, like the dashboard cards — the Everyone view is ~48k clients); the client
+ * details (sales, location, CSR…) load in batches, and when the order is by a count only for the
+ * rows asked for. `window` = the rows wanted after sorting (a page); omitted = all (export).
+ */
+const buildRows = async (req: Request, q: SummaryQuery, window?: { from: number; to: number }) => {
+  // the cache key is the slice: not its order or page
+  const { sortBy: _s, sortDir: _d, page: _p, limit: _l, ...slice } = q as SummaryQuery & { page?: number; limit?: number };
+  void _s;
+  void _d;
+  void _p;
+  void _l;
+  const base = window
+    ? (await swr(`cs:${req.user.tenantId}:${req.user.id}:${JSON.stringify(slice)}`, () => computeBase(req, q))).value
+    : await computeBase(req, q);
+  if (!base.length) return { rows: [] as SummaryRow[], total: 0, totals: null };
+  const ids = base.map((b) => b.id);
+  const BATCH = 5000;
+
+  const loadClients = (part: string[]) =>
     prisma.client.findMany({
-      where: { id: { in: ids } },
+      where: { id: { in: part } },
       select: {
         id: true,
         name: true,
@@ -113,28 +224,21 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
         },
         assignments: { where: { endedAt: null, role: "SALES" }, select: { user: { select: { firstName: true, lastName: true } } } },
       },
-    }),
-    spocIds.length
-      ? prisma.$queryRaw<{ id: string; camps: bigint; wa: bigint }[]>`
-          SELECT s."clientId" AS id,
-                 COUNT(DISTINCT r."campaignId") FILTER (WHERE c.channel = 'EMAIL') AS camps,
-                 COUNT(*) FILTER (WHERE c.channel = 'WHATSAPP' AND r."sentAt" IS NOT NULL) AS wa
-          FROM "CampaignRecipient" r
-          JOIN "Campaign" c ON c.id = r."campaignId"
-          JOIN "ClientSpoc" s ON s.id = r."spocId"
-          WHERE r."spocId" = ANY(${spocIds})
-          GROUP BY 1`
-      : Promise.resolve([]),
-  ]);
-  const reachM = new Map(reach.map((r) => [r.id, { campaigns: Number(r.camps), whatsapp: Number(r.wa) }]));
-  const byId = new Map(clients.map((c) => [c.id, c]));
-  const rows: SummaryRow[] = all.map((g) => {
-    const c = byId.get(g.clientId);
+    });
+  type Detail = Awaited<ReturnType<typeof loadClients>>[number];
+  const details = new Map<string, Detail>();
+  const loadDetails = async (want: string[]) => {
+    for (let i = 0; i < want.length; i += BATCH)
+      for (const c of await loadClients(want.slice(i, i + BATCH))) details.set(c.id, c);
+  };
+
+  const toRow = (g: BaseRow): SummaryRow => {
+    const c = details.get(g.id);
     const loc = c?.locations[0];
     return {
-      id: g.clientId,
+      id: g.id,
       caspaId: c?.legacyCaspaId ?? null,
-      name: c?.name ?? "—",
+      name: c?.name ?? g.name,
       sales: (c?.assignments ?? []).map((a) => [a.user.firstName, a.user.lastName].filter(Boolean).join(" ")),
       state: loc?.state ?? null,
       // CASPA's own base_location text first; the main office city until it is migrated
@@ -146,16 +250,21 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
         c?.corporateFinancials[0]?.authorisedCapitalRs != null ? Number(c.corporateFinancials[0].authorisedCapitalRs) : null,
       authorisedCategory: c?.csr?.authorisedCategory ?? null,
       itExpenses: c?.csr?.itExpenses ?? null,
-      skilling: Array.isArray(c?.csr?.skillingPrograms) ? c.csr.skillingPrograms.length : 0,
-      placement: Array.isArray(c?.csr?.placementPrograms) ? c.csr.placementPrograms.length : 0,
-      spocs: g._count._all,
-      withEmail: emM.get(g.clientId) ?? 0,
-      withMobile: mobM.get(g.clientId) ?? 0,
-      withBoth: bothM.get(g.clientId) ?? 0,
-      campaigns: reachM.get(g.clientId)?.campaigns ?? 0,
-      whatsapp: reachM.get(g.clientId)?.whatsapp ?? 0,
+      skilling: g.skilling,
+      placement: g.placement,
+      spocs: g.spocs,
+      withEmail: g.withEmail,
+      withMobile: g.withMobile,
+      withBoth: g.withBoth,
+      campaigns: g.campaigns,
+      whatsapp: g.whatsapp,
     };
-  });
+  };
+
+  // an order by a count needs no details; any other order needs them for every client
+  const countOnly = COUNT_SORTS.has(q.sortBy) && !!window;
+  if (!countOnly) await loadDetails(ids);
+  let rows = base.map(toRow);
 
   const key: Record<(typeof SORTS)[number], (r: SummaryRow) => string | number | null> = {
     clientId: (r) => r.caspaId,
@@ -191,7 +300,29 @@ const buildRows = async (req: Request, q: SummaryQuery) => {
     const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
     return c === 0 ? a.name.localeCompare(b.name) : c * dir;
   });
-  return { rows, totalSpocs: rows.reduce((n, r) => n + r.spocs, 0) };
+
+  const sum = (f: (r: SummaryRow) => number) => rows.reduce((n, r) => n + f(r), 0);
+  const totals = {
+    clients: rows.length,
+    spocs: sum((r) => r.spocs),
+    withEmail: sum((r) => r.withEmail),
+    withMobile: sum((r) => r.withMobile),
+    withBoth: sum((r) => r.withBoth),
+    campaigns: sum((r) => r.campaigns),
+    whatsapp: sum((r) => r.whatsapp),
+    skilling: sum((r) => r.skilling),
+    placement: sum((r) => r.placement),
+  };
+  const total = rows.length;
+  if (window) {
+    rows = rows.slice(window.from, window.to);
+    if (countOnly) {
+      await loadDetails(rows.map((r) => r.id));
+      const byId = new Map(base.map((g) => [g.id, g]));
+      rows = rows.map((r) => toRow(byId.get(r.id)!));
+    }
+  }
+  return { rows, total, totals };
 };
 
 let availCache: { at: number; v: { itExpenses: boolean; skilling: boolean; placement: boolean } } | null = null;
@@ -208,26 +339,17 @@ const available = async () => {
 
 export const clientSummary = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof clientSummaryQuery>;
-  const { rows, totalSpocs } = await buildRows(req, q);
-  const sum = (f: (r: SummaryRow) => number) => rows.reduce((n, r) => n + f(r), 0);
+  const { rows, total, totals } = await buildRows(req, q, { from: (q.page - 1) * q.limit, to: q.page * q.limit });
   res.json({
     success: true,
     data: {
-      rows: rows.slice((q.page - 1) * q.limit, q.page * q.limit),
-      totals: {
-        clients: rows.length,
-        spocs: totalSpocs,
-        withEmail: sum((r) => r.withEmail),
-        withMobile: sum((r) => r.withMobile),
-        withBoth: sum((r) => r.withBoth),
-        campaigns: sum((r) => r.campaigns),
-        whatsapp: sum((r) => r.whatsapp),
-        skilling: sum((r) => r.skilling),
-        placement: sum((r) => r.placement),
+      rows,
+      totals: totals ?? {
+        clients: 0, spocs: 0, withEmail: 0, withMobile: 0, withBoth: 0, campaigns: 0, whatsapp: 0, skilling: 0, placement: 0,
       },
       // CASPA PROGRAM_AVAILABLE / capSel: a column shows only when there is data behind it
       available: await available(),
-      meta: pageMeta(rows.length, q.page, q.limit),
+      meta: pageMeta(total, q.page, q.limit),
     },
   });
 };
