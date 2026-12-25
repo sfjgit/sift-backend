@@ -180,6 +180,17 @@ export const updateClientTask = async (req: Request, res: Response) => {
       },
       select: TASK_SELECT,
     });
+    // a meeting closed here is held: the meeting record says Completed and goes to the lead, as when it
+    // is saved Completed in the meeting form (Sales review counts meetingStatus, the lead approves it)
+    if (closing && existing.kind === "MEETING") {
+      const md = await tx.meetingDetail.findUnique({ where: { taskId }, select: { meetingStatus: true, approvalStatus: true } });
+      if (md && md.meetingStatus !== "Completed" && md.meetingStatus !== "Cancelled") {
+        await tx.meetingDetail.update({
+          where: { taskId },
+          data: { meetingStatus: "Completed", ...(md.approvalStatus !== "APPROVED" && { approvalStatus: "PENDING" }) },
+        });
+      }
+    }
     await logClientActivity(tx, {
       clientId: id,
       spocId: existing.spocId,

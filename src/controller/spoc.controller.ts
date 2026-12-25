@@ -1358,7 +1358,7 @@ export const bulkUpdateSpocs = async (req: Request, res: Response) => {
 
   const found = await prisma.clientSpoc.findMany({
     where: { id: { in: body.spocIds }, ...(await spocScopeWhere(req.user, req.scope!)) },
-    select: { id: true, clientId: true, firstName: true, lastName: true, isActive: true, projectIds: true, erp: true },
+    select: { id: true, clientId: true, firstName: true, lastName: true, isActive: true, projectIds: true, erp: true, salesStatusId: true },
   });
   // ERP is data: a non-super-admin only fills it where it is empty
   if (body.erp !== undefined && !req.user.isSuperAdmin && found.some((s) => s.erp && s.erp !== body.erp)) {
@@ -1375,7 +1375,8 @@ export const bulkUpdateSpocs = async (req: Request, res: Response) => {
   }
 
   const base: Prisma.ClientSpocUncheckedUpdateInput = {
-    ...(body.salesStatusId !== undefined && { salesStatusId: body.salesStatusId }),
+    // a sales status set in bulk (or by the AI) is a person working the SPOC, like a single edit
+    ...(body.salesStatusId !== undefined && { salesStatusId: body.salesStatusId, workedAt: new Date() }),
     ...(body.dataFlag !== undefined && { dataFlag: body.dataFlag }),
     ...(body.erp !== undefined && { erp: body.erp }),
     ...markStamps(body, req.user.id),
@@ -1405,6 +1406,17 @@ export const bulkUpdateSpocs = async (req: Request, res: Response) => {
             await tx.clientSpoc.update({ where: { id: s.id }, data: { ...base, projectIds: nextProjects(s.projectIds) } });
           }
         }
+        const statusLabels =
+          body.salesStatusId !== undefined
+            ? new Map(
+                (
+                  await tx.lookup.findMany({
+                    where: { id: { in: [...new Set([body.salesStatusId, ...eligible.map((s) => s.salesStatusId)].filter((x): x is string => !!x))] } },
+                    select: { id: true, label: true },
+                  })
+                ).map((l) => [l.id, l.label]),
+              )
+            : null;
         for (const s of eligible) {
           await logClientActivity(tx, {
             clientId: s.clientId,
@@ -1414,6 +1426,17 @@ export const bulkUpdateSpocs = async (req: Request, res: Response) => {
             summary: `Updated ${fields} on ${fullNameOf(s)}`,
             meta: { bulk: true },
           });
+          if (statusLabels && (body.salesStatusId ?? null) !== s.salesStatusId) {
+            const label = (x: string | null | undefined) => (x && statusLabels.get(x)) || "No status";
+            await logClientActivity(tx, {
+              clientId: s.clientId,
+              spocId: s.id,
+              actorId: req.user.id,
+              type: "SALES_STATUS_CHANGED",
+              summary: `${label(s.salesStatusId)} → ${label(body.salesStatusId)}`,
+              meta: { from: s.salesStatusId, to: body.salesStatusId ?? null, bulk: true },
+            });
+          }
         }
       },
       { timeout: 30_000 },
