@@ -254,7 +254,12 @@ export const logClientInteraction = async (req: Request, res: Response) => {
       actorId: req.user.id,
       type: "INTERACTION_LOGGED",
       summary: clip(body.note ? `${verb}: ${body.note}` : verb, 300),
-      meta: { channel: body.channel, ...(body.connected !== undefined && { connected: body.connected }) },
+      meta: {
+        channel: body.channel,
+        ...(body.connected !== undefined && { connected: body.connected }),
+        // an email logged on a SPOC is CASPA's "Email Sent" mark (s_emails): SPOC Activity counts these
+        ...(body.channel === "EMAIL" && body.spocId && { kind: "email_mark", status: "Email Sent" }),
+      },
     });
   });
 
