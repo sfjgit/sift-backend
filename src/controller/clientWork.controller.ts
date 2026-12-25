@@ -276,3 +276,28 @@ export const logClientInteraction = async (req: Request, res: Response) => {
 
   res.status(201).json({ success: true, data: { id: row.id } });
 };
+
+// ── GET /me/today — my own logged work since midnight (IST): the "Today" counter in the top bar.
+// Counts the same records the dashboards read (SPOC Activity / Sales review), so the number a person
+// sees grow is the number their lead sees.
+export const getMyToday = async (req: Request, res: Response) => {
+  const me = req.user.id;
+  const [row] = await prisma.$queryRaw<
+    { calls: number; comments: number; emails: number; meetings: number; tasks_done: number }[]
+  >`
+    WITH d AS (SELECT (date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata') AS start)
+    SELECT
+      (SELECT count(*)::int FROM "SpocCallEvent", d WHERE "calledById" = ${me} AND "occurredAt" >= d.start) AS calls,
+      (SELECT count(*)::int FROM "ClientNote", d WHERE "authorId" = ${me} AND "createdAt" >= d.start) AS comments,
+      (SELECT count(*)::int FROM "ClientActivity", d WHERE "actorId" = ${me} AND type = 'INTERACTION_LOGGED'
+         AND meta->>'kind' = 'email_mark' AND "createdAt" >= d.start) AS emails,
+      (SELECT count(*)::int FROM "WorkTask", d WHERE "createdById" = ${me} AND kind = 'MEETING' AND "createdAt" >= d.start) AS meetings,
+      (SELECT count(*)::int FROM "WorkTask", d WHERE "closedById" = ${me} AND kind <> 'MEETING' AND "closedAt" >= d.start) AS tasks_done
+  `;
+  const r = row ?? { calls: 0, comments: 0, emails: 0, meetings: 0, tasks_done: 0 };
+  const total = r.calls + r.comments + r.emails + r.meetings + r.tasks_done;
+  res.json({
+    success: true,
+    data: { calls: r.calls, comments: r.comments, emails: r.emails, meetings: r.meetings, tasksDone: r.tasks_done, total },
+  });
+};
