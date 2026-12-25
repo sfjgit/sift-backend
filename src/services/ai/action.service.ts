@@ -94,6 +94,23 @@ export interface ActionCall {
   body?: Record<string, unknown>;
 }
 
+/**
+ * One input box on the proposal card: it edits `calls[call].body[key]` before the person confirms.
+ * The assistant fills what was said; what it doesn't know stays empty (required ones block the
+ * confirm button) — real inputs instead of "pick one of these" questions.
+ */
+export interface ActionField {
+  key: string;
+  /** which call's body (default 0) */
+  call?: number;
+  label: string;
+  type: "text" | "textarea" | "email" | "tel" | "datetime" | "select" | "checkbox";
+  required?: boolean;
+  hint?: string;
+  /** select: the choices; `also` = more body keys a choice sets (a client type → its business unit) */
+  options?: { value: string; label: string; also?: Record<string, unknown> }[];
+}
+
 export interface ActionProposal {
   type: ActionType;
   title: string;
@@ -117,6 +134,8 @@ export interface ActionProposal {
   draft?: Record<string, unknown>;
   /** mandatory things still to give, in words */
   missing?: string[];
+  /** the card's input boxes (see ActionField) */
+  fields?: ActionField[];
 }
 
 type Page = { kind: "clients" | "spocs" | "client" | "spoc" | "other"; id?: string };
@@ -389,7 +408,8 @@ Names are masked as {placeholders}; use them exactly. "me" / "myself" = "me". Ne
 Free text (a note, a task title) is the person's own words, trimmed — never add facts.
 Meetings (meet, visit, demo, call scheduled with someone at a time) → propose_schedule_meeting. Never guess what wasn't said: a missing date, time or mode is asked for by the form.
 For EVERY action: fill a field only with what was said or is unmistakable — never invent a date, a type, a person, a business unit or a value. Leave it out; the app asks for what is required and says what is optional. These are real sales records.
-If the person or the records are unclear, call ask_clarification.`;
+Missing details are NOT a reason to ask: for a task, a SPOC, a client or a note, call its propose_ tool with what was said and leave the rest out — the card shows input boxes for everything, the required ones empty.
+Call ask_clarification only when you cannot tell WHICH action is meant or WHICH client / person / records — never to collect a value (a name, a date, a type).`;
 
 const ids = (s: unknown) => (typeof s === "string" ? s.split(",").map((x) => x.trim()).filter(Boolean) : []);
 const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
@@ -642,16 +662,16 @@ export const planAction = async (
   if (answer.tool === "propose_add_note") {
     const c = await oneClient();
     if (!c) return { kind: "clarify", message: "Which client is the note for? Open it, or name it." };
-    const content = text(input.content, 5000);
-    if (!content) return { kind: "clarify", message: "What should the note say?" };
+    const content = text(input.content, 5000) ?? "";
     const on = c.spocName ? `${c.spocName} (${c.name})` : c.name;
-    return action(`Ready to add a note on ${on}. Check and confirm.`, {
+    return action(content ? `Ready to add a note on ${on}. Check and confirm.` : `What should the note on ${on} say? Type it in the box.`, {
       type: "add_note",
       title: `Add a note on ${on}`,
       detail: "You can edit or delete your own note later on the client's page.",
       count: 1,
-      sample: [content],
+      sample: [],
       calls: [{ method: "POST", path: `/clients/${c.id}/notes`, body: { content, ...(c.spocId && { spocId: c.spocId }) } }],
+      fields: [{ key: "content", label: "Note", type: "textarea", required: true }],
     });
   }
 
@@ -733,22 +753,19 @@ export const planAction = async (
   if (answer.tool === "propose_create_task") {
     const c = await oneClient();
     if (!c) return { kind: "clarify", message: "Which client is it for? Open it, or name it." };
-    const title = text(input.title, 300);
-    if (!title) return { kind: "clarify", message: "What needs doing?" };
+    const title = text(input.title, 300) ?? "";
     const kind = input.kind === "CALL" ? "CALL" : "TASK";
     const due = dateOf(input.due);
     const tm = typeof input.time === "string" && /^([01]?\d|2[0-3]):[0-5]\d$/.test(input.time.trim()) ? input.time.trim().padStart(5, "0") : null;
     const who = input.assignee ? (await people(input.assignee))[0] : { id: user.id, name: "you" };
     if (!who) return { kind: "clarify", message: "Who should do it? Say a name, or “me”." };
-    // a reminder without a date never comes up — ask, unless they said it has none
-    if (!due && input.noDate !== true)
-      return { kind: "clarify", message: `When is the ${kind === "CALL" ? "call" : "task"} due? e.g. “Friday”, “tomorrow 3 pm” — or “no date”.`, options: ["Today", "Tomorrow", "No date"] };
     const on = c.spocName ? `${c.spocName} (${c.name})` : c.name;
     const word = kind === "CALL" ? "call" : "task";
-    return action(`Ready to create a ${word} on ${on}. Check and confirm.`, {
+    const gaps = [!title && "what needs doing", !due && input.noDate !== true && "when it is due"].filter(Boolean);
+    return action(gaps.length ? `Fill in ${gaps.join(" and ")} below, then confirm.` : `Ready to create a ${word} on ${on}. Check and confirm.`, {
       type: "create_task",
       title: `New ${word}: ${title}`,
-      detail: `On ${on} · for ${who.name}${due ? ` · due ${due}${tm ? ` at ${tm}` : ""}` : " · no date"}`,
+      detail: `On ${on} · for ${who.name}`,
       count: 1,
       sample: [],
       calls: [
@@ -758,14 +775,18 @@ export const planAction = async (
           body: { kind, title, ...(due && { dueAt: `${due}T${tm ?? "10:00"}:00+05:30` }), ...(who.id !== user.id && { assigneeId: who.id }), ...(c.spocId && { spocId: c.spocId }) },
         },
       ],
+      fields: [
+        { key: "title", label: "What needs doing", type: "text", required: true },
+        { key: "kind", label: "Kind", type: "select", required: true, options: [{ value: "TASK", label: "Task" }, { value: "CALL", label: "Call to make" }] },
+        { key: "dueAt", label: "Due", type: "datetime", hint: "Leave empty only if it has no date" },
+      ],
     });
   }
 
   if (answer.tool === "propose_create_spoc") {
     const c = await oneClient();
     if (!c) return { kind: "clarify", message: "Which client should the SPOC be added to? Open it, or name it." };
-    const firstName = text(input.firstName, 100);
-    if (!firstName) return { kind: "clarify", message: "What is the person's name?" };
+    const firstName = text(input.firstName, 100) ?? "";
     const handler = input.handler ? (await people(input.handler))[0] : { id: user.id, name: "you" };
     if (!handler) return { kind: "clarify", message: "Who should handle the new SPOC? Say a name, or “me”." };
     // BU / service line: as said, else what the client's other SPOCs mostly are
@@ -785,50 +806,34 @@ export const planAction = async (
     const [cBu, cSl] = await Promise.all([saidBu ? null : common("businessUnitId"), saidSl ? null : common("serviceLineId")]);
     const buId = saidBu ?? cBu?.id ?? null;
     const slId = saidSl ?? cSl?.id ?? null;
-    if (!buId || !slId) {
-      const names = (rows: { name: string }[]) => rows.map((r) => r.name);
-      const [buNames, slNames] = await Promise.all([
-        buId || !cBu?.ids.length ? [] : prisma.businessUnit.findMany({ where: { id: { in: cBu.ids } }, select: { name: true } }).then(names),
-        slId || !cSl?.ids.length ? [] : prisma.serviceLine.findMany({ where: { id: { in: cSl.ids } }, select: { name: true } }).then(names),
-      ]);
-      const what = !buId && !slId ? "business unit and service line" : !buId ? "business unit" : "service line";
-      const seen = [...buNames, ...slNames];
-      return {
-        kind: "clarify",
-        message: seen.length
-          ? `Which ${what} is ${firstName} for? ${c.name}'s SPOCs are under ${seen.join(", ")}.`
-          : `Which ${what} is ${firstName} for? e.g. “B2B, KaaS”.`,
-        ...(seen.length > 1 && seen.length <= 4 && (buNames.length === 0 || slNames.length === 0) && { options: seen }),
-      };
-    }
-    const [bu, sl] = await Promise.all([
-      prisma.businessUnit.findFirst({ where: { id: buId }, select: { name: true } }),
-      prisma.serviceLine.findFirst({ where: { id: slId }, select: { name: true } }),
+    const [allBus, allSls] = await Promise.all([
+      prisma.businessUnit.findMany({ where: { tenantId: user.tenantId, isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+      prisma.serviceLine.findMany({ where: { tenantId: user.tenantId, isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     ]);
-    const body: Record<string, unknown> = { clientId: c.id, handlerId: handler.id, businessUnitId: buId, serviceLineId: slId, firstName };
+    const body: Record<string, unknown> = { clientId: c.id, handlerId: handler.id, firstName, ...(buId && { businessUnitId: buId }), ...(slId && { serviceLineId: slId }) };
     for (const k of ["lastName", "email", "phone", "designation", "department"] as const) {
       const v = text(input[k], 200);
       if (v) body[k] = k === "email" ? v.toLowerCase() : v;
     }
     const name = `${firstName} ${(body.lastName as string | undefined) ?? ""}`.trim();
-    const lines = [
-      ["Designation", body.designation],
-      ["Email", body.email],
-      ["Phone", body.phone],
-      ["Business unit", bu?.name],
-      ["Service line", sl?.name],
-      ["Handler", handler.name],
-    ]
-      .filter(([, v]) => v)
-      .map(([k, v]) => `${k}: ${v}`);
-    return action(`Ready to add ${name} to ${c.name}. Check and confirm.`, {
+    const gaps = [!firstName && "the name", !buId && "the business unit", !slId && "the service line"].filter(Boolean);
+    return action(gaps.length ? `Fill in ${gaps.join(", ")} below, then confirm.` : `Ready to add ${name} to ${c.name}. Check and confirm.`, {
       type: "create_spoc",
-      title: `Add ${name} as a SPOC of ${c.name}`,
-      detail: "Business unit and service line follow the client's other SPOCs unless you said them.",
+      title: name ? `Add ${name} as a SPOC of ${c.name}` : `Add a SPOC to ${c.name}`,
+      detail: "Business unit and service line follow the client's other SPOCs when they all agree, else you pick them.",
       count: 1,
-      sample: lines,
+      sample: [`Handler: ${handler.name}`],
       calls: [{ method: "POST", path: "/spocs", body }],
       openAfter: "created",
+      fields: [
+        { key: "firstName", label: "First name", type: "text", required: true },
+        { key: "lastName", label: "Last name", type: "text" },
+        { key: "designation", label: "Designation", type: "text" },
+        { key: "email", label: "Email", type: "email" },
+        { key: "phone", label: "Mobile", type: "tel" },
+        { key: "businessUnitId", label: "Business unit", type: "select", required: true, options: allBus.map((b) => ({ value: b.id, label: b.name })) },
+        { key: "serviceLineId", label: "Service line", type: "select", required: true, options: allSls.map((l) => ({ value: l.id, label: l.name })) },
+      ],
     });
   }
 
@@ -836,26 +841,38 @@ export const planAction = async (
     const raw = str(input.name, 300);
     const existing = raw ? byPh(raw) : undefined;
     if (existing?.kind === "client") return { kind: "rejected", message: `There is already a client called ${existing.label}. Open it instead of creating a copy.` };
-    const name = raw ? unmask(raw).slice(0, 200) : undefined;
-    if (!name) return { kind: "clarify", message: "What is the client called?" };
+    const name = raw ? unmask(raw).slice(0, 200) : "";
     // what it IS decides its business unit and which fields it gets — never defaulted
     const TYPES = { company: ["COMPANY", "B2B"], government: ["GOVERNMENT", "B2G"], institution: ["INSTITUTION", "B2I"] } as const;
     const type = typeof input.type === "string" && input.type in TYPES ? TYPES[input.type as keyof typeof TYPES] : null;
-    if (!type)
-      return { kind: "clarify", message: `Is ${name} a company, a government body or a college / university?`, options: ["A company", "A government body", "A college / university"] };
-    const [entityType, buName] = type;
-    const bu = await prisma.businessUnit.findFirst({ where: { name: buName }, select: { id: true } });
+    // each type sets its business unit too (company → B2B, government → B2G, institution → B2I)
+    const typeBus = await prisma.businessUnit.findMany({ where: { tenantId: user.tenantId, name: { in: ["B2B", "B2G", "B2I"] } }, select: { id: true, name: true } });
+    const buOf = (n: string) => typeBus.find((b) => b.name === n)?.id;
+    const typeOptions = (Object.values(TYPES) as unknown as [string, string][]).map(([et, buName]) => ({
+      value: et,
+      label: et === "COMPANY" ? "Company (B2B)" : et === "GOVERNMENT" ? "Government body (B2G)" : "College / university (B2I)",
+      ...(buOf(buName) && { also: { businessUnitId: buOf(buName) } }),
+    }));
+    const [entityType, buName] = type ?? [undefined, undefined];
+    const bu = buName ? { id: buOf(buName) } : null;
     let website = text(input.website, 300);
     if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
     const groupName = text(input.groupName, 150);
-    return action(`Ready to create the client ${name}. Check and confirm.`, {
+    const gaps = [!name && "the name", !type && "what it is (company, government body or college)"].filter(Boolean);
+    return action(gaps.length ? `Fill in ${gaps.join(" and ")} below, then confirm.` : `Ready to create the client ${name}. Check and confirm.`, {
       type: "create_client",
-      title: `Create the client ${name}`,
+      title: name ? `Create the client ${name}` : "Create a client",
       detail: "It starts as a new client. Optional, on its page after: website, SPOCs, the rest of its details.",
       count: 1,
-      sample: [`Type: ${entityType === "COMPANY" ? "Company" : entityType === "GOVERNMENT" ? "Government body" : "Institution"}`, `Business unit: ${buName}`, website && `Website: ${website}`, groupName && `Group: ${groupName}`].filter((x): x is string => !!x),
-      calls: [{ method: "POST", path: "/clients", body: { name, entityType, ...(bu && { businessUnitId: bu.id }), ...(website && { website }), ...(groupName && { groupName }) } }],
+      sample: [],
+      calls: [{ method: "POST", path: "/clients", body: { name, ...(entityType && { entityType }), ...(bu?.id && { businessUnitId: bu.id }), ...(website && { website }), ...(groupName && { groupName }) } }],
       openAfter: "created",
+      fields: [
+        { key: "name", label: "Client name", type: "text", required: true },
+        { key: "entityType", label: "What it is", type: "select", required: true, options: typeOptions },
+        { key: "website", label: "Website", type: "text", hint: "optional" },
+        { key: "groupName", label: "Group", type: "text", hint: "optional — the parent group, if any" },
+      ],
     });
   }
 
