@@ -14,6 +14,8 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { spocScopeWhere } from "@/services/scope.service";
+import { spocListWhere } from "@/controller/spoc.controller";
+import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 import { ApiError } from "@/utils/httpError";
 import { logClientActivity } from "@/services/clientActivity.service";
 
@@ -34,28 +36,54 @@ export const leadsQuery = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
   userId: z.string().optional(),
+  /** whose book — mine, my team's, everyone I may see. Same meaning as the dashboard's coverage
+   *  owner, so the dashboard's Pre-MQL / MQL / SQL counts match the board those buttons open. */
+  owner: z.enum(["me", "team", "all"]).optional(),
+  /** the dashboard's filter panel, whole, as a query string ("desig=__priority__&cCountry=…") —
+   *  parsed exactly as coverage does, so the board narrows with the same filters as the funnel. */
+  f: z.string().max(8000).optional(),
 });
 
 export const getLeads = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof leadsQuery>;
-  const scope = await spocScopeWhere(req.user, req.scope!);
-  const owner: Prisma.ClientSpocWhereInput = req.user.isSuperAdmin
-    ? q.userId && q.userId !== "all"
-      ? { handlerId: q.userId }
-      : {}
-    : q.userId === "all"
-      ? {}
-      : { handlerId: q.userId ?? req.user.id };
+
+  // Build the SPOC slice exactly as the roster and the dashboard funnel do (spocListWhere): scope,
+  // every filter-panel chip (from `f`), and the owner. So the board that a funnel button opens
+  // shows the same set the button counted — derivation, scope and filters all line up.
+  //   owner me / team  -> handledBy (for an Associate that means their assigned-client scope, not
+  //                       handlerId, which is why an Associate's MY counts used to come out 0)
+  //   owner all / super admin default -> no owner narrowing (everyone in scope)
+  //   userId (the super-admin / manager picker) -> that one handler
+  const panel = (
+    q.f ? listSpocsQuery.parse(Object.fromEntries(new URLSearchParams(q.f))) : listSpocsQuery.parse({})
+  ) as ListSpocsQuery;
+  const handledBy =
+    q.owner === "me"
+      ? "me"
+      : q.owner === "team"
+        ? "team"
+        : q.owner === "all" || q.userId || req.user.isSuperAdmin
+          ? undefined
+          : "me"; // a non-super-admin's own book by default (the standalone page)
+  const listQ: ListSpocsQuery = {
+    ...panel,
+    handledBy,
+    ...(q.userId && q.userId !== "all" ? { handlerId: [q.userId] } : {}),
+  };
+  const base = await spocListWhere(req, listQ);
 
   const spocs = await prisma.clientSpoc.findMany({
     where: {
-      ...scope,
-      ...owner,
-      OR: [
-        { campaignRecipients: { some: { repliedAt: { not: null } } } },
-        { leadStage: { not: "NONE" } },
-        // CASPA "＋ Add Pre MQL": came back by call / WhatsApp / LinkedIn, recorded by hand
-        { preMqlEntries: { some: { deletedAt: null } } },
+      AND: [
+        base,
+        {
+          OR: [
+            { campaignRecipients: { some: { repliedAt: { not: null } } } },
+            { leadStage: { not: "NONE" } },
+            // CASPA "＋ Add Pre MQL": came back by call / WhatsApp / LinkedIn, recorded by hand
+            { preMqlEntries: { some: { deletedAt: null } } },
+          ],
+        },
       ],
     },
     select: {

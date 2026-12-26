@@ -356,6 +356,32 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
       SELECT sc.id, sc."clientId",
         EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = sc."clientId" AND a."endedAt" IS NULL) AS on_it
       FROM scoped sc
+    ), leadstage AS (
+      -- the Leads board's DERIVED stage (leads.controller getLeads), so the dashboard's
+      -- Pre-MQL / MQL / SQL counts match the board those buttons now open: a SPOC is a lead
+      -- when it replied to a campaign, was staged by hand, or was added by hand; a booked
+      -- meeting makes it MQL, a closed deal / shared MoU makes it SQL; a higher hand-set stage wins.
+      SELECT sc.id,
+        CASE WHEN
+             EXISTS (SELECT 1 FROM "CampaignRecipient" r WHERE r."spocId" = sc.id AND r."repliedAt" IS NOT NULL)
+          OR sc."leadStage" <> 'NONE'
+          OR EXISTS (SELECT 1 FROM "PreMqlEntry" p WHERE p."spocId" = sc.id AND p."deletedAt" IS NULL)
+        THEN
+          CASE
+            WHEN sc."leadStage" = 'SQL'
+              OR EXISTS (
+                SELECT 1 FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
+                WHERE t."spocId" = sc.id AND t.kind = 'MEETING'
+                  AND ((m."proposalStatus" ~* '(deal\\s*(completed|closed)|closed\\s*won|won)'
+                        AND m."proposalStatus" !~* 'lost') OR m."mouShared" = true))
+              THEN 'SQL'
+            WHEN sc."leadStage" = 'MQL'
+              OR EXISTS (SELECT 1 FROM "WorkTask" t WHERE t."spocId" = sc.id AND t.kind = 'MEETING')
+              THEN 'MQL'
+            ELSE 'PRE_MQL'
+          END
+        END AS stage
+      FROM scoped sc
     )
     SELECT
       (SELECT COUNT(*) FROM scoped)::int AS total,
@@ -372,9 +398,9 @@ async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
       (SELECT COUNT(DISTINCT "clientId") FROM scoped)::int AS clients_covered,
       (SELECT COUNT(*) FROM dup)::int AS dup_addrs,
       (SELECT COALESCE(SUM(n), 0) FROM dup)::int AS dup_rows,
-      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'PRE_MQL')::int AS pre_mql,
-      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'MQL')::int AS mql,
-      (SELECT COUNT(*) FROM scoped WHERE "leadStage" = 'SQL')::int AS sql_,
+      (SELECT COUNT(*) FROM leadstage WHERE stage = 'PRE_MQL')::int AS pre_mql,
+      (SELECT COUNT(*) FROM leadstage WHERE stage = 'MQL')::int AS mql,
+      (SELECT COUNT(*) FROM leadstage WHERE stage = 'SQL')::int AS sql_,
       (SELECT COUNT(*) FROM scoped WHERE "callPriority" = true)::int AS call_priority,
       -- "worked" = CASPA's b2ispoc_workedCond: a call status, a comment, a task or call history.
       -- Same rule as spocClientFilters.workedSpoc, which the chip filters with.
