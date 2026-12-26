@@ -195,6 +195,14 @@ const noticeBody = z.object({
   title: z.string().trim().min(1, "Give it a title").max(140),
   body: z.string().trim().max(2000).optional(),
   priority: z.boolean().default(false),
+  // N3 (26 Dec): where "Open" takes them — a page in the app (/clients/…, /spocs/…, /reports?…)
+  // or a web address. Nothing else: no javascript:, no //other-host, no data:.
+  link: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => (/^\/(?!\/)[^\s]*$/.test(v) && !/^\/\\/.test(v)) || /^https?:\/\/[^\s]+$/i.test(v), "A link is a page in the app (starting with /) or a web address (https://…)")
+    .optional(),
   to: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("people"), userIds: z.array(z.string().uuid()).min(1).max(500) }),
     z.object({ kind: z.literal("team") }),
@@ -226,6 +234,7 @@ export const sendNotice = async (req: Request, res: Response) => {
       severity: b.priority ? ("WARNING" as const) : ("INFO" as const),
       title: b.title,
       body: b.body ?? null,
+      link: b.link || null,
       referenceId: me.id,
       referenceType: "USER" as const,
       priority: b.priority,
@@ -236,7 +245,7 @@ export const sendNotice = async (req: Request, res: Response) => {
     action: "CREATE",
     module: "notice",
     recordId: me.id,
-    newData: { title: b.title, priority: b.priority, to: to.kind, recipients: people.length },
+    newData: { title: b.title, priority: b.priority, link: b.link ?? null, to: to.kind, recipients: people.length },
     req,
   });
   res.status(201).json({ success: true, data: { sent: people.length } });
