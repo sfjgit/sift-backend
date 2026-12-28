@@ -21,7 +21,7 @@
 
 import { Request, Response } from "express";
 import { z } from "zod";
-import { CampaignChannel, CampaignStage, CampaignStatus, Prisma } from "@prisma/client";
+import { CampaignChannel, CampaignStage, CampaignStatus, OutreachTrack, Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { notFound } from "@/utils/httpError";
 import { pageMeta, toSkipTake } from "@/utils/pagination";
@@ -100,6 +100,10 @@ export const campaignBody = z.object({
   skipAlreadyCampaigned: z.boolean().default(true),
   scheduledAt: z.coerce.date().nullable().optional(),
   status: z.enum(["DRAFT", "SCHEDULED"]).default("DRAFT"),
+  /// CSR coverage track (CASPA outreach_track); only CSR campaigns set it
+  outreachTrack: z.nativeEnum(OutreachTrack).nullable().optional(),
+  /// path to a file sent with the mail (brochure / deck); the file lives in S3 / n8n, not sift
+  attachmentPath: z.string().trim().max(500).nullable().optional(),
 });
 export const campaignPatchBody = z.object({
   name: z.string().trim().min(1).max(200).optional(),
@@ -108,6 +112,8 @@ export const campaignPatchBody = z.object({
   skipAlreadyCampaigned: z.boolean().optional(),
   scheduledAt: z.coerce.date().nullable().optional(),
   status: z.nativeEnum(CampaignStatus).optional(),
+  outreachTrack: z.nativeEnum(OutreachTrack).nullable().optional(),
+  attachmentPath: z.string().trim().max(500).nullable().optional(),
 });
 export const campaignListQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -169,6 +175,8 @@ export const createCampaign = async (req: Request, res: Response) => {
       templateId: b.templateId ?? null,
       skipAlreadyCampaigned: b.skipAlreadyCampaigned,
       scheduledAt: b.scheduledAt ?? null,
+      outreachTrack: b.outreachTrack ?? null,
+      attachmentPath: b.attachmentPath ?? null,
       createdById: req.user.id,
       // the whole sequence is written now; editing a template later never changes a sent campaign
       messages: {
@@ -209,6 +217,7 @@ export const getCampaign = async (req: Request, res: Response) => {
     select: {
       id: true, name: true, campaignNo: true, channel: true, status: true,
       audience: true, scheduledAt: true, skipAlreadyCampaigned: true,
+      outreachTrack: true, attachmentPath: true,
       dispatchedAt: true, dispatchedCount: true, createdAt: true,
       createdBy: { select: PERSON },
       template: { select: { id: true, name: true } },
@@ -234,6 +243,8 @@ export const updateCampaign = async (req: Request, res: Response) => {
         ...(b.skipAlreadyCampaigned !== undefined && { skipAlreadyCampaigned: b.skipAlreadyCampaigned }),
         ...(b.scheduledAt !== undefined && { scheduledAt: b.scheduledAt }),
         ...(b.status !== undefined && { status: b.status }),
+        ...(b.outreachTrack !== undefined && { outreachTrack: b.outreachTrack }),
+        ...(b.attachmentPath !== undefined && { attachmentPath: b.attachmentPath }),
       },
     });
     // the sequence is replaced as a whole — simpler than diffing six stages

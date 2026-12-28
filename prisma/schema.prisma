@@ -232,6 +232,12 @@ enum CampaignStatus {
   CANCELLED
 }
 
+/// CSR coverage track a campaign runs under (CASPA tbl_campaign_log.outreach_track)
+enum OutreachTrack {
+  SKILLING
+  PLACEMENT
+}
+
 /// one recipient's furthest-reached state. The provider's webhooks move it forward.
 enum RecipientStatus {
   PENDING // in the audience, not yet sent
@@ -2545,6 +2551,13 @@ model Campaign {
 
   /// human-readable number, e.g. CMP-2026-0007 (CASPA's campaign_no)
   campaignNo String?
+
+  /// CSR coverage track (CASPA tbl_campaign_log.outreach_track). Null = not a CSR campaign.
+  outreachTrack OutreachTrack?
+
+  /// a file sent with the mail — brochure / deck. Holds the path n8n / S3 serves it from
+  /// (CASPA tbl_campaign_log.attachment_path); the file itself is not stored in sift.
+  attachmentPath String?
 
   /// the saved SPOC filter this campaign sends to — resolved fresh when n8n pulls,
   /// so a SPOC approved this morning is in and one deactivated is not
