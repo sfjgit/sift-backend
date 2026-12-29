@@ -680,6 +680,16 @@ export const redactSpocRow = <T extends Record<string, unknown>>(row: T, hidden:
   return { ...row, client, ...(r.caspaId && { caspaId }), ...(r.programs && { programs }) };
 };
 
+// The page's total, cached per (tenant, user, query) — COUNT(*) over ~300k rows is ~250 ms even on
+// an index-only scan, so it must not sit on the critical path. Short TTL: the rows are always exact;
+// only the "total / last-page" number can be up to a minute stale (e.g. right after a new SPOC).
+const spocTotal = (req: Request, q: ListSpocsQuery, where: Prisma.ClientSpocWhereInput) =>
+  swr(
+    `spoc-count:${req.user.tenantId}:${req.user.id}:${JSON.stringify(q)}`,
+    () => prisma.clientSpoc.count({ where }),
+    { freshMs: 60_000, maxMs: 10 * 60_000 },
+  ).then((r) => r.value);
+
 export const listSpocs = async (req: Request, res: Response) => {
   const q = req.validatedQuery as ListSpocsQuery;
   const where = await spocListWhere(req, q);
@@ -687,38 +697,71 @@ export const listSpocs = async (req: Request, res: Response) => {
   // Two steps: the page's ids (filter + sort + page), then those rows in full. In one query
   // (relationJoins) the planner mixed the filter into the joins and a client-country filter took
   // 4.8 s for 50 rows; ids 0.23 s + rows by id 0.43 s. Order and paging are step one's.
-  const [total, page] = await Promise.all([
-    prisma.clientSpoc.count({ where }),
-    prisma.clientSpoc.findMany({ where, select: { id: true }, orderBy: spocOrderBy(q), ...toSkipTake(q) }),
-  ]);
+  const page = await prisma.clientSpoc.findMany({ where, select: { id: true }, orderBy: spocOrderBy(q), ...toSkipTake(q) });
   const at = new Map(page.map((p, i) => [p.id, i]));
-  const spocs = page.length
-    ? (await prisma.clientSpoc.findMany({ where: { id: { in: [...at.keys()] } }, select: SPOC_SELECT })).sort(
-        (a, b) => at.get(a.id)! - at.get(b.id)!,
-      )
-    : [];
 
-  const [reach, extras, meet, hidden] = await Promise.all([
-    reachFor(spocs.map((s) => s.id)),
-    rowExtras(spocs),
-    calendlyFor(spocs),
+  // Paint-first: the rows, the total and the column mask run in parallel — the total no longer
+  // gates the rows. The per-row ENRICHMENT (CASPA's email/WhatsApp ticks, Calendly line, Assigned
+  // Sales, Comments, Open tasks, CASPA ids, Programs, Campaigns-run) is NOT fetched here; the client
+  // asks for it per visible page via POST /spocs/row-extras, so the table paints from this response
+  // and fills those cells in a beat later. Every one of those columns is optional on the row type.
+  const [spocs, total, hidden] = await Promise.all([
+    page.length
+      ? prisma.clientSpoc
+          .findMany({ where: { id: { in: [...at.keys()] } }, select: SPOC_SELECT })
+          .then((rows) => rows.sort((a, b) => at.get(a.id)! - at.get(b.id)!))
+      : Promise.resolve([] as Awaited<ReturnType<typeof prisma.clientSpoc.findMany>>),
+    spocTotal(req, q, where),
     hiddenColumnsFor("workspace", req.user),
   ]);
+
   res.json({
     success: true,
-    data: spocs.map((s) =>
-      redactSpocRow(
-        {
-          ...toSpocResponse(s, req.permissions!),
-          // + CASPA's Calendly line under the mobile (bookings matched by number)
-          reach: { ...(reach.get(s.id) ?? EMPTY_REACH), meet: meet.get(s.id) ?? null },
-          ...extras(s),
-        },
-        hidden,
-      ),
-    ),
+    data: spocs.map((s) => redactSpocRow(toSpocResponse(s, req.permissions!), hidden)),
     meta: pageMeta(total, q.page, q.limit),
   });
+};
+
+// POST /spocs/row-extras { ids } — the deferred enrichment for one visible page (paint-first, 29 Dec).
+// CASPA's email/WhatsApp ticks, Calendly line, Assigned Sales, Comments, Open tasks, CASPA ids,
+// Programs, Campaigns-run. Scoped exactly like the list, so only in-scope ids come back.
+export const spocRowExtrasBody = z.object({ ids: z.array(z.string().uuid()).min(1).max(200) });
+export const spocRowExtras = async (req: Request, res: Response) => {
+  const { ids } = req.validatedBody as z.infer<typeof spocRowExtrasBody>;
+  const scoped = await prisma.clientSpoc.findMany({
+    where: { AND: [await scopeOf(req), { id: { in: ids } }] },
+    select: { id: true, phone: true, client: { select: { id: true } } },
+  });
+  if (!scoped.length) {
+    res.json({ success: true, data: {} });
+    return;
+  }
+  const [reach, extras, meet, hidden] = await Promise.all([
+    reachFor(scoped.map((s) => s.id)),
+    rowExtras(scoped),
+    calendlyFor(scoped),
+    hiddenColumnsFor("workspace", req.user),
+  ]);
+  // Only caspaId / programs are column-hideable in the enrichment set; redact them inline (NOT via
+  // redactSpocRow — that injects a `client` key, which would blank the row's client on the merge).
+  const redact = <T extends { caspaId?: unknown; programs?: unknown }>(e: T): T => {
+    if (!hidden.size) return e;
+    const c = e.caspaId as { spoc: number | null; client: number | null } | undefined;
+    const p = e.programs as { skilling: number | null; placement: number | null } | undefined;
+    return {
+      ...e,
+      ...(c && { caspaId: { spoc: hidden.has("caspaSpocId") ? null : c.spoc, client: hidden.has("caspaClientId") ? null : c.client } }),
+      ...(p && { programs: { skilling: hidden.has("skilling") ? null : p.skilling, placement: hidden.has("placement") ? null : p.placement } }),
+    };
+  };
+  const out: Record<string, unknown> = {};
+  for (const s of scoped) {
+    out[s.id] = redact({
+      reach: { ...(reach.get(s.id) ?? EMPTY_REACH), meet: meet.get(s.id) ?? null },
+      ...extras(s),
+    });
+  }
+  res.json({ success: true, data: out });
 };
 
 // CASPA's ticks under email / mobile (L21587): "N campaign mails ›" with ✓ when one was delivered,

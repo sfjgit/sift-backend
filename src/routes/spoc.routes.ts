@@ -42,6 +42,8 @@ import {
 } from "@/validators/client.validators";
 import {
   listSpocs,
+  spocRowExtras,
+  spocRowExtrasBody,
   spocFilterOptions,
   spocSegmentCounts,
   spocStats,
@@ -70,6 +72,7 @@ const read = authorize("spocs.read");
 router.use(authenticateUser);
 
 router.get("/", read, validate.query(listSpocsQuery), listSpocs);
+router.post("/row-extras", read, validate.body(spocRowExtrasBody), spocRowExtras);
 router.get("/stats", read, validate.query(listSpocsQuery), spocStats);
 // CASPA "Summary": the filtered SPOC slice grouped by client (+ its CSV export)
 // CASPA breakdown cards: SPOCs · Clients · Camp C · Camp S · WA by category / state / CSR category
