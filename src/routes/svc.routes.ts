@@ -7,6 +7,7 @@ import { Router } from "express";
 import { authenticateService, requireServiceScope, runTenantOfStepRun } from "@/middleware/serviceAuth";
 import { svcAudience, svcDue, svcDispatched, svcWebhook } from "@/controller/svcCampaign.controller";
 import { svcQueuedReplies, svcReplyResult, svcResultBody } from "@/controller/replies.controller";
+import { sendLock } from "@/services/sendLock.service";
 import { validate, idParams } from "@/validators/validator";
 import { svcEventBody, svcResultsBody } from "@/validators/svc.validators";
 import { getRunInput, postRunEvent, postRunResults } from "@/controller/svc.controller";
@@ -17,7 +18,7 @@ const write = requireServiceScope("step-runs:write");
 router.use(authenticateService);
 
 router.get("/health", (req, res) => {
-  res.json({ success: true, data: { service: req.service!.code, time: new Date().toISOString() } });
+  res.json({ success: true, data: { service: req.service!.code, time: new Date().toISOString(), testOnly: !!sendLock() } });
 });
 router.use("/step-runs/:id", runTenantOfStepRun);
 router.get("/step-runs/:id", requireServiceScope("clients:read"), validate.params(idParams), getRunInput);

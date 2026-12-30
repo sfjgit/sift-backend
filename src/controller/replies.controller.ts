@@ -21,6 +21,7 @@ import { ApiError, notFound } from "@/utils/httpError";
 import { llm, LlmError, type LlmTool } from "@/services/ai/llm.service";
 import { logAi } from "@/services/ai/audit.service";
 import { budgetState } from "@/services/ai/cost.service";
+import { lockAllows, sendLock } from "@/services/sendLock.service";
 import { callsWaitingFor } from "@/controller/callPriority.controller";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -281,13 +282,16 @@ export const svcQueuedReplies = async (_req: Request, res: Response) => {
       },
     },
   });
+  // 🔒 test lock: only the numbers / addresses named on the server
+  const lock = sendLock();
+  const toOf = (r: (typeof rows)[number]) => (r.recipient.campaign.channel === "WHATSAPP" ? (r.recipient.phone ?? r.recipient.spoc.phone) : (r.recipient.email ?? r.recipient.spoc.email));
   res.json({
     success: true,
-    data: rows.map((r) => ({
+    data: rows.filter((r) => lockAllows(lock, r.recipient.campaign.channel, toOf(r))).map((r) => ({
       id: r.id,
       tenantId: r.tenantId,
       channel: r.recipient.campaign.channel,
-      to: r.recipient.campaign.channel === "WHATSAPP" ? (r.recipient.phone ?? r.recipient.spoc.phone) : (r.recipient.email ?? r.recipient.spoc.email),
+      to: toOf(r),
       from: r.recipient.senderEmail,
       subject: r.recipient.campaign.channel === "EMAIL" ? `Re: ${(r.event.raw as Raw | null)?.subject ?? r.recipient.subject ?? ""}`.trim() : null,
       text: r.sentText,

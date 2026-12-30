@@ -2753,6 +2753,8 @@ model CampaignRecipient {
 
   /// the id the provider (SendGrid / WhatsApp) returns — the key its webhooks come back on
   providerMessageId String?
+  /// WhatsApp: the approved template copy (WaTemplateCopy.id) handed to the sender for this message; counted as used on dispatch
+  waCopyId          String?
 
   /// what was actually sent at this stage (CASPA tbl_campaign_log fm_/fu1_..fu5_ sub/body; WhatsApp text)
   subject      String?
@@ -2783,6 +2785,7 @@ model CampaignRecipient {
   @@index([campaignId, stage, status])
   @@index([providerMessageId])
   @@index([spocId])
+  @@index([waCopyId])
 }
 
 model MessageEvent {

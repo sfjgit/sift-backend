@@ -41,7 +41,8 @@ WhatsApp sends from the CRM (the 1:1 pop-up and "WhatsApp selected") arrive here
   { "id": "uuid", "campaignNo": "CMP-2026-0412", "name": "WhatsApp · Kaas_sap_14-12-2026 · 2026-12-19",
     "channel": "WHATSAPP", "status": "SCHEDULED", "scheduledAt": "…", "templateSend": true, "pending": 3 } ] }
 ```
-For each, pull the audience (step 1) and confirm the dispatch (step 2) as usual.
+For each, pull the audience (step 1) and confirm the dispatch (step 2) as usual. A WhatsApp template campaign leaves
+this list when nobody is pending any more; e-mail campaigns stay, because follow-ups come later.
 
 This poll also makes the batches of the 🔁 daily WhatsApp plans that are due (2 days ahead; they wait for approval
 and are listed here only once approved and due). A poll that finds a batch to make can take some seconds longer.
@@ -60,8 +61,10 @@ campaign is a template send, each recipient in step 1 also carries:
 ```
 Send `name` with `vars` as the body parameters ({{1}} name, {{2}} designation, {{3}} organisation),
 and the image header when `headerImageUrl` is set. `body` is the same wording for display only.
-`template` is `null` when every approved copy of that template is used up: do not send those
-(report them FAILED in step 2 or leave them pending).
+Use the `template` of **each recipient**: an approved copy is good for a fixed number of sends (100), so the CRM
+spreads a bigger campaign over several copies and the names differ within one audience.
+`template` is `null` when every approved copy of that template is used up: do not send those. Leave them pending,
+or report them with a `FAILED` event in step 3 (by `recipientId`). Step 2 is only for messages that were sent.
 
 ## 1. Pull the audience  — `GET /svc/campaigns/:id/audience?stage=FRESH`
 `stage` is `FRESH` or `FU1`..`FU5` — which message you are sending on this run (defaults to
@@ -93,8 +96,19 @@ just send to `recipients`.
   }
 }
 ```
-Keep each `recipientId` — you send it back in step 2. Calling this twice is safe: already-sent
-recipients are not returned again.
+Keep each `recipientId` — you send it back in step 2. Recipients you **confirmed** in step 2 are not returned
+again. Those you sent but have not confirmed yet ARE returned, so confirm in small batches right after sending and
+never run the same campaign twice at the same time, or people get the message twice.
+
+Refused with `409`: `NOT_SENDABLE` (draft, waiting for approval, paused, done) and `NOT_DUE` (its time has not come).
+People who unsubscribed or reported us earlier on the same channel are left out and closed as failed;
+`data.stopped.optedOut` says how many.
+
+### 🔒 Test lock (`SEND_ONLY_TO`)
+For the first real sends the server can be locked to named mobiles / e-mail addresses, comma separated:
+`SEND_ONLY_TO=98xxxxxxxx,name@company.com`. Then `/svc/campaigns/due`, the audience and `/svc/replies/queued` only
+hand out those; everybody else stays waiting. `GET /svc/health` and the audience say `"testOnly": true` while it is on.
+Check that before every test. Empty or not set = normal sending.
 
 ## 2. Confirm the dispatch  — `POST /svc/campaigns/:id/dispatched`
 After n8n hands a message to the provider, tell the CRM. Include the provider's message id if you
@@ -109,7 +123,8 @@ have it — that is how the webhook in step 3 is matched back.
   ]
 }
 ```
-The CRM marks those recipients SENT and moves the campaign to RUNNING. (`providerMessageId` is
+The CRM marks those recipients SENT and moves the campaign to RUNNING. Sending the same confirmation again is safe:
+`data.marked` counts only the new ones. (`providerMessageId` is
 optional — without it, step 3 must use `recipientId` instead. `senderEmail` is optional too; send
 it if you rotate mailboxes, and we keep it for deliverability.)
 
