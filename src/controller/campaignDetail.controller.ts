@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import prisma from "@/utils/prisma/client";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
+import { spocScopeWhere } from "@/services/scope.service";
 import { ApiError, notFound } from "@/utils/httpError";
 
 /**
@@ -64,7 +65,9 @@ export const campaignDetail = async (req: Request, res: Response) => {
     const touches = await prisma.campaignRecipient.findFirst({ where: { campaignId: id, spoc: mine }, select: { id: true } });
     if (!touches) throw ApiError(403, "This campaign is not visible to you.", "FORBIDDEN");
   }
-  const scopeR = wide ? {} : { spoc: mine };
+  // ?mine=1 — Campaign History's list: only the SPOCs in the asker's scope, the same rule its numbers use
+  const onlyMine = req.query.mine === "1";
+  const scopeR = onlyMine ? { spoc: await spocScopeWhere(req.user, req.scope!) } : wide ? {} : { spoc: mine };
 
   const [byStatus, opened, replied, spocs, senders, range, clicks, recips] = await Promise.all([
     prisma.campaignRecipient.groupBy({ by: ["stage", "status"], where: { campaignId: id }, _count: { _all: true } }),
@@ -148,7 +151,7 @@ export const campaignDetail = async (req: Request, res: Response) => {
       stages,
       source,
       links: [...links.values()],
-      scope: wide ? "all" : "mine",
+      scope: wide && !onlyMine ? "all" : "mine",
       truncated: recips.length > 3000,
       recipients: recips.slice(0, 3000).map((r) => ({
         id: r.id, stage: r.stage, status: r.status, email: r.email, phone: r.phone, sentAt: r.sentAt, openedAt: r.openedAt, repliedAt: r.repliedAt,

@@ -9,7 +9,7 @@ import { authenticateUser } from "@/middleware/auth";
 import { authorize } from "@/middleware/authorize";
 import { validate } from "@/validators/validator";
 import {
-  assignAutoHandler, assignBody, configBody, dailyReport, generateAuto, generateBody, generatedTemplates, getConfig, putConfig,
+  assignAutoHandler, assignBody, configBody, dailyReport, dailyReportDetail, reportDetailQuery, generateAuto, generateBody, generatedTemplates, getConfig, putConfig,
   reportQuery, selectAuto, selectQuery, templatesQuery,
 } from "@/controller/autoCampaign.controller";
 
@@ -22,4 +22,5 @@ router.post("/generate", validate.body(generateBody), generateAuto);
 router.get("/templates", validate.query(templatesQuery), generatedTemplates);
 router.post("/assign", validate.body(assignBody), assignAutoHandler);
 router.get("/report", validate.query(reportQuery), dailyReport);
+router.get("/report/detail", validate.query(reportDetailQuery), dailyReportDetail);
 export default router;
