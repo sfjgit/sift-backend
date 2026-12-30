@@ -23,6 +23,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
 import { associateSpocSql, clientScopeWhere, getReportingLineIds, ownedSpocWhere, resolveScopeUserIds, spocScopeWhere } from "@/services/scope.service";
 import { TOKEN_COLS, clientFilterWhere, programClientIds, workedClient } from "@/controller/spocClientFilters";
+import type { PermissionMap } from "@/services/permission.service";
 import { swr } from "@/utils/swrCache";
 import { EMPTY_LIST_QUERY, segmentWhere, spocListWhere, toSpocResponse } from "@/controller/spoc.controller";
 import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
@@ -1103,6 +1104,22 @@ export const getCoverageReportClients = async (req: Request, res: Response) => {
   });
 };
 
+/** one SPOC as the pop-ups list it (Category Report, Client Summary): CASPA's columns, contacts masked */
+export const SPOC_ROW_SELECT = {
+  id: true, firstName: true, lastName: true, designation: true, email: true, phone: true, linkedinUrl: true, state: true, pincode: true, distanceKm: true,
+  businessUnit: { select: { name: true } },
+  serviceLine: { select: { name: true } },
+  client: { select: { id: true, name: true, company: { select: { category: { select: { label: true } } } } } },
+} satisfies Prisma.ClientSpocSelect;
+export const toSpocRow = (raw: Prisma.ClientSpocGetPayload<{ select: typeof SPOC_ROW_SELECT }>, perms: PermissionMap) => {
+  const s = toSpocResponse(raw, perms);
+  return {
+    id: s.id, name: `${s.firstName} ${s.lastName ?? ""}`.trim(), designation: s.designation, email: s.email, phone: s.phone, linkedin: s.linkedinUrl,
+    state: s.state, pincode: s.pincode, distanceKm: s.distanceKm === null ? null : Number(s.distanceKm), bu: s.businessUnit.name, sl: s.serviceLine.name,
+    client: { id: s.client.id, name: s.client.name, category: s.client.company?.category?.label ?? null },
+  };
+};
+
 /** SPOCs of one row and one column */
 export const getCoverageReportSpocs = async (req: Request, res: Response) => {
   const q = req.validatedQuery as RowsQuery;
@@ -1129,15 +1146,7 @@ export const getCoverageReportSpocs = async (req: Request, res: Response) => {
       ORDER BY c.name, s."firstName", s.id LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`,
     prisma.$queryRaw<{ n: number }[]>`SELECT COUNT(*)::int AS n FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${where}`,
   ]);
-  const rows = await prisma.clientSpoc.findMany({
-    where: { id: { in: ids.map((r) => r.id) } },
-    select: {
-      id: true, firstName: true, lastName: true, designation: true, email: true, phone: true, linkedinUrl: true, state: true, distanceKm: true,
-      businessUnit: { select: { name: true } },
-      serviceLine: { select: { name: true } },
-      client: { select: { id: true, name: true, company: { select: { category: { select: { label: true } } } } } },
-    },
-  });
+  const rows = await prisma.clientSpoc.findMany({ where: { id: { in: ids.map((r) => r.id) } }, select: SPOC_ROW_SELECT });
   const byId = new Map(rows.map((r) => [r.id, r]));
   res.json({
     success: true,
@@ -1146,12 +1155,7 @@ export const getCoverageReportSpocs = async (req: Request, res: Response) => {
       rows: ids.flatMap(({ id }) => {
         const raw = byId.get(id);
         if (!raw) return [];
-        const s = toSpocResponse(raw, req.permissions ?? {});
-        return [{
-          id, name: `${s.firstName} ${s.lastName ?? ""}`.trim(), designation: s.designation, email: s.email, phone: s.phone, linkedin: s.linkedinUrl,
-          state: s.state, distanceKm: s.distanceKm === null ? null : Number(s.distanceKm), bu: s.businessUnit.name, sl: s.serviceLine.name,
-          client: { id: s.client.id, name: s.client.name, category: s.client.company?.category?.label ?? null },
-        }];
+        return [toSpocRow(raw, req.permissions ?? {})];
       }),
     },
   });

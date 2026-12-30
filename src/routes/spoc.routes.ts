@@ -36,6 +36,7 @@ import {
   exportClientSummary,
   spocBreakdown,
 } from "@/controller/clientSummary.controller";
+import { clientSummarySpocs, clientSummarySpocsQuery } from "@/controller/clientReach.controller";
 import {
   assignSpocBody,
   bulkAssignSpocsBody,
@@ -94,6 +95,7 @@ router.post("/assigned-report/total", authorize("spocs.read"), validate.request(
 router.post("/assigned-report/clients", authorize("spocs.read"), validate.request({ query: assignedReportQuery, body: assignedClientsBody }), assignedReportClients);
 router.post("/assigned-report/spocs", authorize("spocs.read"), validate.request({ query: assignedReportQuery, body: assignedSpocsBody }), assignedReportSpocs);
 router.get("/client-summary", authorize("spocs.read"), validate.query(clientSummaryQuery), clientSummary);
+router.get("/client-summary/spocs", authorize("spocs.read"), validate.query(clientSummarySpocsQuery), clientSummarySpocs);
 router.get("/client-summary/export", authorize("spocs.export"), validate.query(clientSummaryExportQuery), exportClientSummary);
 router.get("/export", authorize("spocs.export"), validate.query(listSpocsQuery.omit({ page: true, limit: true })), exportSpocs);
 router.post("/export", authorize("spocs.export"), validate.body(exportSelectedBody), exportSelectedSpocs);
