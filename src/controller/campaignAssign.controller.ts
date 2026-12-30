@@ -296,6 +296,10 @@ const assignBody = checkBody.extend({
     .array(z.object({ stage: z.enum(["FRESH", "FU1", "FU2", "FU3", "FU4", "FU5"]), subject: z.string().trim().max(500).optional(), body: z.string().trim().min(1).max(50000) }))
     .max(6)
     .optional(),
+  /** CSR coverage track (CASPA outreach_track) */
+  outreachTrack: z.enum(["SKILLING", "PLACEMENT"]).optional(),
+  /** a file sent with the mail (brochure / deck) — the path n8n / S3 serves it from */
+  attachmentPath: z.string().trim().max(500).optional(),
 });
 export const createAssignBody = assignBody;
 
@@ -502,6 +506,8 @@ export async function assignCampaign(req: Request, b: z.infer<typeof assignBody>
         campaignTime: time,
         scheduledAt: atIst(b.date, time),
         skipAlreadyCampaigned: false,
+        ...(b.outreachTrack && { outreachTrack: b.outreachTrack }),
+        ...(b.attachmentPath && { attachmentPath: b.attachmentPath }),
         templateId: b.mode === "template" ? (b.templateId ?? null) : null,
         audience: {
           source: opts.source ?? "Create & Assign",

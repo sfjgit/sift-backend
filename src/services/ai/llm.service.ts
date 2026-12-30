@@ -113,7 +113,7 @@ export const setLlmProvider = (p: LlmProvider) => {
 export const REJECT_TOOL: LlmTool = {
   name: "reject_request",
   description:
-    "Use when the request asks to create, change, delete, assign, send, approve, import, run or otherwise modify anything — or anything else that is not reading/viewing. The assistant is read-only.",
+    "Use when the request asks to create, change, delete, assign, send, approve, import, run or otherwise modify anything — or anything else that is not reading/viewing. This step only opens and filters pages; changes are planned elsewhere.",
   input_schema: {
     type: "object",
     properties: { reason: { type: "string", description: "Short reason, one sentence" } },

@@ -48,6 +48,8 @@ export interface NetCall {
   at: string;
   requestId?: string;
   message?: string;
+  /** the call's query parameters, shortened */
+  params?: string;
 }
 export interface ConsoleLine {
   level: "error" | "warn";
@@ -285,7 +287,11 @@ export const sanitizeContext = (raw: unknown): TicketContext => {
   return {
     env: c.env && typeof c.env === "object" ? Object.fromEntries(Object.entries(c.env).slice(0, 30).map(([k, v]) => [k.slice(0, 40), typeof v === "object" ? v : clean(v, 300)])) : {},
     page: { url: clean(c.page?.url, 500), title: clean(c.page?.title, 200) },
-    network: arr(c.network, 60).map((n) => ({
+    // the last 60 calls, plus any older FAILED one — the failure is usually the point of the ticket
+    network: [
+      ...(Array.isArray(c.network) ? c.network.slice(0, -60).filter((n) => !(Number(n.status) > 0 && Number(n.status) < 400)).slice(-20) : []),
+      ...arr(c.network, 60),
+    ].map((n) => ({
       method: clean(n.method, 10),
       url: clean(n.url, 400),
       status: Number(n.status) || 0,
@@ -293,6 +299,7 @@ export const sanitizeContext = (raw: unknown): TicketContext => {
       at: clean(n.at, 40),
       ...(n.requestId && { requestId: clean(n.requestId, 60) }),
       ...(n.message && { message: clean(n.message, 400) }),
+      ...(n.params && { params: clean(n.params, 600) }),
     })),
     console: arr(c.console, 60).map((l) => ({
       level: l.level === "warn" ? ("warn" as const) : ("error" as const),

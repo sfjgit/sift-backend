@@ -3,7 +3,9 @@
 //
 // AI assistant layer (docs: CRM_AI_Assistant_Layer_Spec_v1). Guards run in the
 // spec's order: auth → G1 mode/permission → G2 input + rate → G2.5 quota → resolver.
-// Everything here is read-only for business data.
+// Nothing here writes business data. Actions (services/ai/action.service) are only
+// PROPOSED here; the person confirms and their own browser calls the normal
+// endpoints with their own permissions.
 
 import { Router } from "express";
 import { authenticateUser } from "@/middleware/auth";

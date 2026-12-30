@@ -119,7 +119,7 @@ router.use("/key-accounts", keyAccountRouter);
 router.use("/reports", reportRoutes);
 router.use("/search", searchRoutes);
 
-// AI assistant — read-only (command + canvas), settings, usage
+// AI assistant — reads, reports, and action PROPOSALS the person confirms (see action.service)
 router.use("/ai", aiRoutes);
 router.use("/recycle-bin", recycleRoutes);
 router.use("/tickets", ticketRoutes);

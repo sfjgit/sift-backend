@@ -86,16 +86,51 @@ export const desigLineFor = async (serviceLineIds?: string[] | null): Promise<De
   return desigLine(slCodes.get(id));
 };
 
-/** the designations in use that are priority ones for this line — the pattern is re-read each time, so a
- *  title added tomorrow is covered without a code change */
-export const priorityDesignationWhere = async (line: DesigLine = "CSR"): Promise<Prisma.ClientSpocWhereInput> => {
+/** the designations in use that are priority ones for this line.
+ *
+ *  Was one regex scan of every ClientSpoc row per request — 21 s for KaaS, 16 s for TaaS (294k rows,
+ *  ~85k distinct titles, 26 Dec 2026). It held a pooled connection the whole time, so a dashboard
+ *  load with the default "Priority designations" filter starved the pool (9) and everything else
+ *  failed with "can't reach the server" — ticket #11. Now: read the distinct titles once (~0.5 s),
+ *  match them here with the same patterns, and keep the answer for a few minutes (a title added
+ *  since is covered on the next refresh). Concurrent callers share one load. */
+const PRIO_TTL_MS = 10 * 60_000;
+const prioCache = new Map<DesigLine, { at: number; titles: Promise<string[]> }>();
+let distinctTitles: { at: number; rows: Promise<string[]> } | null = null;
+
+const titlesInUse = () => {
+  if (!distinctTitles || Date.now() - distinctTitles.at > PRIO_TTL_MS) {
+    const rows = prisma.$queryRaw<{ d: string }[]>`
+      SELECT DISTINCT designation AS d FROM "ClientSpoc" WHERE designation IS NOT NULL`.then((r) => r.map((x) => x.d));
+    distinctTitles = { at: Date.now(), rows };
+    rows.catch(() => (distinctTitles = null)); // a failed read is retried next time, not cached
+  }
+  return distinctTitles.rows;
+};
+
+/** the SQL rule this replaced, exactly: lower(designation) ~ pattern (POSIX ARE ≈ JS for these) */
+const priorityTitles = (line: DesigLine, all: string[]) => {
   const r = DES_PRIORITY_RE[line];
-  const rows = await prisma.$queryRaw<{ d: string }[]>`
-    SELECT DISTINCT designation AS d FROM "ClientSpoc"
-    WHERE ((lower(designation) ~ ${r.topic} AND lower(designation) ~ ${r.level})
-           OR (${r.always} <> '' AND lower(designation) ~ ${r.always || "^$"}))
-      AND NOT (${r.exclude} <> '' AND lower(designation) ~ ${r.exclude || "^$"})`;
-  return { designation: { in: rows.map((x) => x.d) } };
+  const topic = new RegExp(r.topic);
+  const level = new RegExp(r.level);
+  const always = r.always ? new RegExp(r.always) : null;
+  const exclude = r.exclude ? new RegExp(r.exclude) : null;
+  return all.filter((d) => {
+    const t = d.toLowerCase();
+    if (exclude?.test(t)) return false;
+    return (topic.test(t) && level.test(t)) || !!always?.test(t);
+  });
+};
+
+export const priorityDesignationWhere = async (line: DesigLine = "CSR"): Promise<Prisma.ClientSpocWhereInput> => {
+  let hit = prioCache.get(line);
+  if (!hit || Date.now() - hit.at > PRIO_TTL_MS) {
+    const titles = titlesInUse().then((all) => priorityTitles(line, all));
+    hit = { at: Date.now(), titles };
+    prioCache.set(line, hit);
+    titles.catch(() => prioCache.delete(line));
+  }
+  return { designation: { in: await hit.titles } };
 };
 
 export const designationWhere = async (picked: string[], line: DesigLine = "CSR"): Promise<Prisma.ClientSpocWhereInput> => {

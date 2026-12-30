@@ -34,7 +34,7 @@ const offered = async (tenantId: string) => {
   const progs = await prisma.waProgramme.findMany({
     where: { tenantId, status: "approved", isCurrent: true, recordType: { in: LISTS } },
     select: {
-      id: true, name: true, serviceLine: true, category: true, summary: true, imageUrl: true, bookingUrl: true,
+      id: true, name: true, serviceLine: true, recordType: true, category: true, summary: true, imageUrl: true, bookingUrl: true,
       templates: {
         where: { status: "approved" },
         select: {
@@ -50,7 +50,7 @@ const offered = async (tenantId: string) => {
       const t = pickTemplate(p.templates);
       const room = t ? t.copies.reduce((n, c) => n + Math.max(0, c.capacity - c.used), 0) : 0;
       return {
-        id: p.id, name: p.name, serviceLine: p.serviceLine, category: p.category, summary: p.summary,
+        id: p.id, name: p.name, serviceLine: p.serviceLine, bu: p.recordType, category: p.category, summary: p.summary,
         imageUrl: p.imageUrl, bookingUrl: p.bookingUrl, room,
         template: t ? { id: t.id, headerType: t.headerType, body: t.bodyText, footer: t.footerText, buttons: t.buttons } : null,
       };

@@ -49,8 +49,13 @@ export interface AiAccess {
   reason?: "kill_switch" | "org_off" | "no_permission" | "user_off" | undefined;
 }
 
-export const getUserPreference = async (userId: string): Promise<AiMode> =>
-  (await prisma.aiUserPreference.findFirst({ where: { userId }, select: { mode: true } }))?.mode ?? "OFF";
+/**
+ * The person's own switch. Nobody has set it yet → it follows their role (user, 25 Dec 2026:
+ * "keep it on for new joiners too"): a role given AI use starts ON (Command); super admins keep
+ * the old default, OFF until they switch it on. Their own choice, once made, always wins.
+ */
+export const getUserPreference = async (userId: string, roleDefault: AiMode = "OFF"): Promise<AiMode> =>
+  (await prisma.aiUserPreference.findFirst({ where: { userId }, select: { mode: true } }))?.mode ?? roleDefault;
 
 export const resolveAccess = async (user: AuthUser, perms: PermissionMap): Promise<AiAccess> => {
   const off = (reason: AiAccess["reason"], preference: AiMode = "OFF"): AiAccess => ({
@@ -61,7 +66,8 @@ export const resolveAccess = async (user: AuthUser, perms: PermissionMap): Promi
     reason,
   });
   if (aiKillSwitchOn()) return off("kill_switch");
-  const [setting, preference] = await Promise.all([getModeSetting(), getUserPreference(user.id)]);
+  const roleDefault: AiMode = !user.isSuperAdmin && perms["ai_assistant.command_use"] ? "COMMAND" : "OFF";
+  const [setting, preference] = await Promise.all([getModeSetting(), getUserPreference(user.id, roleDefault)]);
   const allowed = {
     command: setting.commandEnabled && Boolean(perms["ai_assistant.command_use"]),
     canvas: setting.canvasEnabled && Boolean(perms["ai_assistant.canvas_use"]),

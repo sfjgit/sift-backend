@@ -232,6 +232,17 @@ export const logCall = async (req: Request, res: Response) => {
         ...(body.salesStatusId !== undefined && { salesStatusId: body.salesStatusId }),
       },
     });
+    // a sales status changed from the call form is logged like any other change (SPOC Activity's history)
+    if (body.salesStatusId !== undefined && (body.salesStatusId ?? null) !== spoc.salesStatusId) {
+      const ids = [spoc.salesStatusId, body.salesStatusId].filter((x): x is string => !!x);
+      const labels = new Map((await tx.lookup.findMany({ where: { id: { in: ids } }, select: { id: true, label: true } })).map((l) => [l.id, l.label]));
+      const label = (x: string | null | undefined) => (x && labels.get(x)) || "No status";
+      await logClientActivity(tx, {
+        clientId: spoc.clientId, spocId: spoc.id, actorId: req.user.id, type: "SALES_STATUS_CHANGED",
+        summary: `${label(spoc.salesStatusId)} → ${label(body.salesStatusId)}`,
+        meta: { from: spoc.salesStatusId, to: body.salesStatusId ?? null, via: "call" },
+      });
+    }
     await logClientActivity(tx, {
       clientId: spoc.clientId, spocId: spoc.id, actorId: req.user.id, type: "INTERACTION_LOGGED",
       summary: `Called ${spocName}: ${CALL_STATUS_LABELS[body.status]}${body.remarks ? ` — ${body.remarks.slice(0, 140)}` : ""}`,

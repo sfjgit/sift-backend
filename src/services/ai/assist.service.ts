@@ -30,7 +30,7 @@ import { ambiguous, extractEntities } from "@/services/ai/entities.service";
 import { askGuide } from "@/services/ai/guide.service";
 import { quotaState } from "@/services/ai/quota.service";
 import { definitionAsked } from "@/services/ai/glossary";
-import { ACTION_RE, planAction, type ActionProposal } from "@/services/ai/action.service";
+import { ACTION_RE, allowedActions, namesAreText, planAction, type ActionProposal } from "@/services/ai/action.service";
 
 export interface PageContext {
   /** "/spocs", "/clients/<id>" */
@@ -670,9 +670,10 @@ export const assist = async (
   // 4a. clearly a report, or anything said while the canvas is open (it never sends you to another screen)
   if (ANALYTIC_RE.test(prompt) || inCanvas || body.page.canvasShown) return toThread();
 
-  // deleting records is never the assistant's job — say where it's done (and that it can be restored)
-  if (!inCanvas && /^(please )?(delete|remove|erase|wipe|purge|destroy)\b/i.test(said) && /\b(clients?|spocs?|contacts?|records?|users?|these|them|this|all)\b/i.test(said))
-    return local("rejected", "I don't delete things. Delete it on the page — it goes to the Recycle bin and can be restored any time.");
+  // deleting: only what the role may delete (super admins, today) — planned and confirmed
+  // like any other action; everyone else is told why, and what they CAN ask for
+  if (!inCanvas && /^(please )?(delete|remove|erase|wipe|purge|destroy)\b/i.test(said) && /\b(clients?|spocs?|contacts?|records?|users?|these|them|this|all)\b/i.test(said) && !allowedActions(perms, user).some((d) => d.tool.name.startsWith("propose_delete")))
+    return local("rejected", `Your role can't delete records — a super admin can, and deleted records go to the Recycle bin. ${allowedActions(perms, user).length ? "I can still change records for you; ask me what I can do." : ""}`.trim());
 
   // 4b. "how do I …?", "where do I see …?" — a question about USING the CRM, answered by
   // the guide. Deliberately ahead of the action branch: "how do I assign a client" is a
@@ -707,7 +708,7 @@ export const assist = async (
 
   // an action ("assign these to Ravi", "mark them as In Discussion"): a proposal to confirm — never done here
   if (ACTION_RE.test(said) && !inCanvas) {
-    const who0 = await whichPerson(prompt);
+    const who0 = namesAreText(said) ? null : await whichPerson(prompt);
     if (who0) return free("which_person", who0);
     const kindOf = page.kind === "clients" || page.kind === "spocs" || page.kind === "client" || page.kind === "spoc" ? page.kind : "other";
     const plan = await planAction(user, perms, prompt, { kind: kindOf, ...("id" in page && { id: page.id }) }, filters);

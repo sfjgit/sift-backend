@@ -124,16 +124,38 @@ export const spocMessages = async (req: Request, res: Response) => {
       senderEmail: true,
       subject: true,
       body: true,
-      campaign: { select: { id: true, name: true, channel: true, campaignNo: true, createdBy: { select: { id: true, firstName: true, lastName: true } } } },
+      campaign: {
+        select: {
+          id: true, name: true, channel: true, campaignNo: true, createdBy: { select: { id: true, firstName: true, lastName: true } },
+          // WhatsApp: which approved message it was, so the contact pop-up shows it as it arrived (CASPA wa_history)
+          waProgramme: { select: { id: true, name: true, serviceLine: true, recordType: true, imageUrl: true } },
+          waTemplate: { select: { headerType: true, footerText: true, buttons: true } },
+        },
+      },
       events: { select: { type: true, at: true, raw: true }, orderBy: { at: "asc" }, take: 30 },
     },
     orderBy: [{ sentAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
     take: 300,
   });
+  // a WhatsApp send keeps its text on the campaign (one per stage), not on each recipient
+  const waIds = [...new Set(rows.filter((r) => r.campaign.channel === "WHATSAPP" && !r.body).map((r) => r.campaign.id))];
+  const waText = new Map(
+    (waIds.length ? await prisma.campaignMessage.findMany({ where: { campaignId: { in: waIds } }, select: { campaignId: true, stage: true, body: true } }) : []).map((m) => [
+      `${m.campaignId}:${m.stage}`,
+      m.body,
+    ]),
+  );
   // replies carry their text in raw (CASPA email_replies / WhatsApp REPLY); other raw stays server-side
-  const data = rows.map((r) => ({
+  const data = rows.map(({ campaign: { waProgramme, waTemplate, ...campaign }, ...r }) => ({
     ...r,
-    campaign: { ...r.campaign, createdBy: r.campaign.createdBy ? { id: r.campaign.createdBy.id, name: `${r.campaign.createdBy.firstName} ${r.campaign.createdBy.lastName}`.trim() } : null },
+    body: r.body ?? (campaign.channel === "WHATSAPP" ? (waText.get(`${campaign.id}:${r.stage}`) ?? null) : null),
+    campaign: {
+      ...campaign,
+      createdBy: campaign.createdBy ? { id: campaign.createdBy.id, name: `${campaign.createdBy.firstName} ${campaign.createdBy.lastName ?? ""}`.trim() } : null,
+      wa: waProgramme
+        ? { ...waProgramme, headerType: waTemplate?.headerType ?? null, footer: waTemplate?.footerText ?? null, buttons: waTemplate?.buttons ?? null }
+        : null,
+    },
     events: r.events.map((e) => {
       const raw = (e.raw ?? {}) as { text?: string; subject?: string; reason?: string };
       return { type: e.type, at: e.at, ...(e.type === "REPLIED" && { text: raw.text ?? null, subject: raw.subject ?? null }), ...((e.type === "BOUNCED" || e.type === "FAILED") && { reason: raw.reason ?? null }) };

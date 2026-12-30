@@ -3,6 +3,11 @@
 //
 // AI assistant — golden rules + the destructive-intent guard (spec §0, §4 L2).
 //
+// Scope (24 Dec 2026): this guard covers the report / command / canvas paths, which
+// have no write path at all. Record changes go through services/ai/action.service:
+// proposals the PERSON confirms, run by their browser on the normal endpoints with
+// their own permissions. AI_READ_ONLY still holds for the AI layer itself.
+//
 // AI_READ_ONLY is a code constant ON PURPOSE, not a DB / env flag: config can be
 // flipped by mistake, code needs a reviewed deploy. There is no bypass, no
 // override setting and no "admin mode" — Super Admin included.
@@ -145,4 +150,4 @@ export const checkDestructiveIntent = (maskedText: string, opts: { canvas?: bool
 
 /** fixed, non-LLM reply for a rejected change request (spec §5) */
 export const READ_ONLY_MESSAGE =
-  "The AI assistant is read-only and can't delete or change anything.";
+  "Reports and page searches can't change records. To change something, say it as an instruction in the assistant on that page (\"assign these to Priya\", \"add a note\") — it shows you the change and you confirm it.";
