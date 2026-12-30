@@ -109,19 +109,27 @@ export const scopeClients = async (req: Request, res: Response) => {
   if (download) {
     const named = list === "assigned";
     const cell = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const lines = [
-      ["Client ID", "Client Name", "Industry", "State", "Client Category", "CSR Spent", "Skilling Programs", "Placement Execution", ...(named ? ["Assigned To"] : [])].map(cell).join(","),
-    ];
-    for (let skip = 0; ; skip += CHUNK) {
-      const page = await ids(skip, CHUNK);
-      for (const c of await rowsOf(page))
-        lines.push([c.caspaId, c.name, c.industry, c.state, c.category ?? "N/A", c.csrSpentRs, c.skilling, c.placement, ...(named ? [c.assignedTo.join(", ")] : [])].map(cell).join(","));
-      if (page.length < CHUNK) break;
-    }
     const what = { all: "All_Clients_in_Scope", none: "Clients_without_SPOC", assigned: "Assigned_Clients", unassigned: "Unassigned_Clients" }[list];
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${what}_${new Date().toISOString().slice(0, 10)}.csv"`);
-    return res.send("\ufeff" + lines.join("\n"));
+    const head = ["Client ID", "Client Name", "Industry", "State", "Client Category", "CSR Spent", "Skilling Programs", "Placement Execution", ...(named ? ["Assigned To"] : [])];
+    // the whole book takes longer than the proxy waits in silence, so the file goes out piece by piece
+    const all = await ids(0, 1_000_000);
+    res.write("\ufeff" + head.map(cell).join(","));
+    try {
+      for (let i = 0; i < all.length; i += 2 * CHUNK) {
+        const parts = await Promise.all([rowsOf(all.slice(i, i + CHUNK)), rowsOf(all.slice(i + CHUNK, i + 2 * CHUNK))]);
+        const lines = parts
+          .flat()
+          .map((c) => [c.caspaId, c.name, c.industry, c.state, c.category ?? "N/A", c.csrSpentRs, c.skilling, c.placement, ...(named ? [c.assignedTo.join(", ")] : [])].map(cell).join(","));
+        if (lines.length) res.write("\n" + lines.join("\n"));
+      }
+    } catch (err) {
+      // half a file must fail in the browser, not look complete
+      console.error("[scope-clients] download stopped", err);
+      return res.destroy();
+    }
+    return res.end();
   }
   const [total, rows] = await Promise.all([count(), ids((page - 1) * PAGE, PAGE).then(rowsOf)]);
   res.json({ success: true, data: { total, rows } });
