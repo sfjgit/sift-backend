@@ -3,8 +3,13 @@
 //
 // CASPA's 📞 Call Priority (combined_spoc_dashboard.php b2ispoc_handleCallPriority / ..Save):
 //   the list  = SPOCs a campaign mailed on the PREVIOUS WORKING DAY (Monday looks at Friday),
-//               whose owner (spoc_by → handlerId) is me, whose client has an Assigned Sales,
-//               and who have a 10-digit mobile.
+//               whose client has an Assigned Sales, who have a 10-digit mobile, and who are mine:
+//               · Enterprise CSR (client tagged CSR-NEW): I am the client's Assigned Sales, whoever added
+//                 the SPOC (CASPA since 17 Dec 2026)
+//               · every other SPOC: I added it (spoc_by → handlerId). CASPA reads assign_kaas / assign_taas
+//                 for those Enterprise lines; sift never imported them, so its only Assigned Sales there are
+//                 the CSR people and the owner rule stays.
+//               Being on this list lets a salesperson see the row and log the call, not open the SPOC.
 //   the save  = after the call: call status (15 fixed values), SPOC sales status, remarks,
 //               follow-up date/time → a call-history entry, a comment, a task. As in CASPA any one of
 //               them is enough: without a call status no call is logged, the remarks are a comment.
@@ -15,8 +20,8 @@ import { Request, Response } from "express";
 import { z } from "zod";
 import { CallStatus, Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
-import { getReportingLineIds, spocScopeWhere } from "@/services/scope.service";
-import { spocListWhere } from "@/controller/spoc.controller";
+import { getReportingLineIds, resolveScopeUserIds, spocScopeWhere } from "@/services/scope.service";
+import { spocListWhere, toSpocResponse } from "@/controller/spoc.controller";
 import { listSpocsQuery } from "@/validators/client.validators";
 import { logClientActivity } from "@/services/clientActivity.service";
 import { assertLookupIds } from "@/services/lookup.service";
@@ -71,22 +76,61 @@ export const callPriorityQuery = z.object({
 });
 type CallPriorityQuery = z.infer<typeof callPriorityQuery>;
 
+/** Enterprise CSR SPOCs of clients tagged CSR-NEW: on the list of the client's Assigned Sales */
+const BY_SALES: Prisma.ClientSpocWhereInput = {
+  businessUnit: { code: "B2B" },
+  serviceLine: { code: "CSR" },
+  client: { company: { subCategory: { contains: "csr-new", mode: "insensitive" } } },
+};
+/** all the others, spelled out: NOT over a missing registration or an empty tag would lose the row */
+const BY_OWNER: Prisma.ClientSpocWhereInput = {
+  OR: [
+    { businessUnit: { code: { not: "B2B" } } },
+    { serviceLine: { code: { not: "CSR" } } },
+    { client: { company: null } },
+    { client: { company: { subCategory: null } } },
+    { client: { company: { subCategory: { not: { contains: "csr-new" }, mode: "insensitive" } } } },
+  ],
+};
+const soldBy = (ids: string[]): Prisma.ClientSpocWhereInput => ({
+  AND: [BY_SALES, { client: { assignments: { some: { endedAt: null, role: "SALES", userId: { in: ids } } } } }],
+});
+/** the call list of these people */
+const listOf = (ids: string[]): Prisma.ClientSpocWhereInput => ({ OR: [soldBy(ids), { AND: [BY_OWNER, { handlerId: { in: ids } }] }] });
+
+/** SPOCs I may see here: my usual ones, plus those I (or the people in my scope) sell to */
+const listScope = async (req: Request): Promise<Prisma.ClientSpocWhereInput> => {
+  const ids = await resolveScopeUserIds(req.user, req.scope!);
+  return ids ? { OR: [await spocScopeWhere(req.user, req.scope!), soldBy(ids)] } : {};
+};
+/** the same for one SPOC's calls: a SPOC outside my usual scope only once a campaign mailed it */
+const callScope = async (req: Request): Promise<Prisma.ClientSpocWhereInput> => {
+  const ids = await resolveScopeUserIds(req.user, req.scope!);
+  if (!ids) return {};
+  return {
+    OR: [
+      await spocScopeWhere(req.user, req.scope!),
+      { AND: [soldBy(ids), { campaignRecipients: { some: { sentAt: { not: null }, campaign: { channel: "EMAIL" } } } }] },
+    ],
+  };
+};
+
 const ownerFilter = async (req: Request, q: CallPriorityQuery): Promise<Prisma.ClientSpocWhereInput> => {
-  const team = async () => ({ handlerId: { in: [req.user.id, ...(await getReportingLineIds(req.user.id))] } });
-  if (q.userId && q.userId !== "all") return { handlerId: q.userId };
+  const team = async () => listOf([req.user.id, ...(await getReportingLineIds(req.user.id))]);
+  if (q.userId && q.userId !== "all") return listOf([q.userId]);
   if (q.userId === "all") return req.user.isSuperAdmin ? {} : team();
-  if (q.owner === "me") return { handlerId: req.user.id };
+  if (q.owner === "me") return listOf([req.user.id]);
   if (q.owner === "team") return team();
   if (q.owner === "all" || req.user.isSuperAdmin) return {};
-  return { handlerId: req.user.id };
+  return listOf([req.user.id]);
 };
 
 /** who can be on the list, whatever the day */
 const listWhere = async (req: Request, q: CallPriorityQuery): Promise<Prisma.ClientSpocWhereInput> => ({
   AND: [
-    q.f
-      ? await spocListWhere(req, listSpocsQuery.parse(Object.fromEntries(new URLSearchParams(q.f))))
-      : await spocScopeWhere(req.user, req.scope!),
+    await listScope(req),
+    // the dashboard's filters only: who I may see is listScope's job
+    ...(q.f ? [await spocListWhere({ user: req.user, scope: true }, listSpocsQuery.parse(Object.fromEntries(new URLSearchParams(q.f))))] : []),
     await ownerFilter(req, q),
     { phone: { not: null }, client: { assignments: { some: { endedAt: null, role: "SALES" } } } },
   ],
@@ -136,9 +180,14 @@ export const getCallPriority = async (req: Request, res: Response) => {
   const bySpoc = new Map<string, typeof sends>();
   for (const s of sends) bySpoc.set(s.spocId, [...(bySpoc.get(s.spocId) ?? []), s]);
 
-  const spocs = bySpoc.size
-    ? await prisma.clientSpoc.findMany({
-        where: { id: { in: [...bySpoc.keys()] } },
+  const ids = [...bySpoc.keys()];
+  // whose full record I may open: a SPOC listed only because I am its Assigned Sales stays closed
+  const openQuery = ids.length
+    ? prisma.clientSpoc.findMany({ where: { AND: [{ id: { in: ids } }, await spocScopeWhere(req.user, req.scope!)] }, select: { id: true } })
+    : [];
+  const spocsQuery = ids.length
+    ? prisma.clientSpoc.findMany({
+        where: { id: { in: ids } },
         select: {
           id: true, firstName: true, lastName: true, designation: true, email: true, phone: true,
           callStatus: true, callStatusAt: true, lastCallAt: true, leadStage: true,
@@ -156,10 +205,13 @@ export const getCallPriority = async (req: Request, res: Response) => {
         },
       })
     : [];
+  const [spocs, openable] = await Promise.all([spocsQuery, openQuery]);
+  const canOpen = new Set(openable.map((s) => s.id));
 
   const rows = spocs
     .filter((s) => digits10(s.phone))
-    .map((s) => {
+    .map((raw) => {
+      const s = toSpocResponse(raw, req.permissions!);
       const mails = bySpoc.get(s.id)!;
       const last = mails[mails.length - 1]!;
       return {
@@ -171,6 +223,7 @@ export const getCallPriority = async (req: Request, res: Response) => {
         client: { id: s.client.id, name: s.client.name },
         assignedSales: s.client.assignments.map((a) => who(a.user)!),
         owner: who(s.handler),
+        canOpen: canOpen.has(s.id),
         campaigns: [...new Map(mails.map((m) => [m.campaign.id, m.campaign])).values()],
         stage: last.stage,
         mailStatus: last.status,
@@ -239,7 +292,7 @@ export const logCall = async (req: Request, res: Response) => {
   const id = String(req.params.id);
   const body = req.validatedBody as z.infer<typeof logCallBody>;
   const spoc = await prisma.clientSpoc.findFirst({
-    where: { id, ...(await spocScopeWhere(req.user, req.scope!)) },
+    where: { AND: [{ id }, await callScope(req)] },
     select: { id: true, tenantId: true, clientId: true, firstName: true, lastName: true, callStatus: true, salesStatusId: true },
   });
   if (!spoc) throw notFound("SPOC");
@@ -316,7 +369,7 @@ export const logCall = async (req: Request, res: Response) => {
 /** GET /spocs/:id/calls — the call history (CASPA s_call_history), newest first */
 export const listCalls = async (req: Request, res: Response) => {
   const id = String(req.params.id);
-  const spoc = await prisma.clientSpoc.findFirst({ where: { id, ...(await spocScopeWhere(req.user, req.scope!)) }, select: { id: true } });
+  const spoc = await prisma.clientSpoc.findFirst({ where: { AND: [{ id }, await callScope(req)] }, select: { id: true } });
   if (!spoc) throw notFound("SPOC");
   const rows = await prisma.spocCallEvent.findMany({
     where: { spocId: id },
@@ -341,10 +394,9 @@ export const callsWaitingFor = async (req: Request) => {
       sentAt: { gte: from, lt: to },
       campaign: { channel: "EMAIL" },
       spoc: {
-        handlerId: req.user.id,
+        AND: [listOf([req.user.id]), { OR: [{ lastCallAt: null }, { lastCallAt: { lt: from } }] }],
         phone: { not: null },
         client: { assignments: { some: { endedAt: null, role: "SALES" } } },
-        OR: [{ lastCallAt: null }, { lastCallAt: { lt: from } }],
       },
     },
     select: { spocId: true, spoc: { select: { phone: true } } },
