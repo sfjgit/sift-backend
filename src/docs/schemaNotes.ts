@@ -21,7 +21,7 @@ export const DOMAINS: Domain[] = [
   {
     key: "client", label: "Client (the core)", color: "#2563eb", col: 1, row: 0,
     what: "Every organisation we sell to — company, government body, institution. Only what EVERY client has lives here; each topic is an add-on.",
-    models: ["Client", "ClientServiceLine", "ClientAssignment", "ClientKeyAccount", "ClientLocation"],
+    models: ["Client", "ClientServiceLine", "ClientAssignment", "ClientLineSales", "ClientKeyAccount", "ClientLocation"],
   },
   {
     key: "addons", label: "Client add-ons", color: "#7c3aed", col: 2, row: 0,
@@ -69,6 +69,7 @@ export const DOMAINS: Domain[] = [
 export const MODEL_NOTES: Record<string, { what: string; why: string }> = {
   Client: { what: "One organisation we sell to — only what every client has (name, type, status, website, office contact, BU). Flags hasCompany / isCsr / isGovt say which add-ons it has.", why: "No column that is empty because a type doesn't use it: company facts, CSR and government data live in add-ons (24 Nov 2026)." },
   ClientAssignment: { what: "Who works this client (history kept: endedAt).", why: "Scope: what each salesperson sees follows their assignments." },
+  ClientLineSales: { what: "A B2B client's Assigned Sales for KaaS or TaaS (CASPA assign_kaas / assign_taas).", why: "Call Priority lists a KaaS / TaaS SPOC for that line's salesperson. Gives no access to the client." },
   ClientKeyAccount: { what: "A personal ★ key-account mark per user.", why: "Each salesperson flags their own important accounts." },
   ClientLocation: { what: "Offices: head office, branches, plants (with GPS).", why: "Branch finder, map, distance and regional filters." },
   ClientCompany: { what: "Company details: CIN, ownership (from the CIN: GOI = central, SGC = state), year, listing, market cap, industry, category, employees, group.", why: "Only companies have these — a ministry has no CIN or head count, so they are an add-on, never empty Client columns. PSUs with a CIN have one too." },

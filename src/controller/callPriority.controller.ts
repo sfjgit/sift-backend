@@ -4,11 +4,10 @@
 // CASPA's 📞 Call Priority (combined_spoc_dashboard.php b2ispoc_handleCallPriority / ..Save):
 //   the list  = SPOCs a campaign mailed on the PREVIOUS WORKING DAY (Monday looks at Friday),
 //               whose client has an Assigned Sales, who have a 10-digit mobile, and who are mine:
-//               · Enterprise CSR (client tagged CSR-NEW): I am the client's Assigned Sales, whoever added
-//                 the SPOC (CASPA since 17 Dec 2026)
-//               · every other SPOC: I added it (spoc_by → handlerId). CASPA reads assign_kaas / assign_taas
-//                 for those Enterprise lines; sift never imported them, so its only Assigned Sales there are
-//                 the CSR people and the owner rule stays.
+//               · Enterprise (B2B): I am the Assigned Sales, whoever added the SPOC (CASPA since 17 Dec 2026).
+//                 CSR = the client's Assigned Sales, client tagged CSR-NEW; KaaS / TaaS = that line's own
+//                 (ClientLineSales, from CASPA assign_kaas / assign_taas)
+//               · every other SPOC, and one whose line has no active salesperson: I added it (spoc_by → handlerId)
 //               Being on this list lets a salesperson see the row and log the call, not open the SPOC.
 //   the save  = after the call: call status (15 fixed values), SPOC sales status, remarks,
 //               follow-up date/time → a call-history entry, a comment, a task. As in CASPA any one of
@@ -76,25 +75,51 @@ export const callPriorityQuery = z.object({
 });
 type CallPriorityQuery = z.infer<typeof callPriorityQuery>;
 
-/** Enterprise CSR SPOCs of clients tagged CSR-NEW: on the list of the client's Assigned Sales */
-const BY_SALES: Prisma.ClientSpocWhereInput = {
-  businessUnit: { code: "B2B" },
-  serviceLine: { code: "CSR" },
-  client: { company: { subCategory: { contains: "csr-new", mode: "insensitive" } } },
-};
-/** all the others, spelled out: NOT over a missing registration or an empty tag would lose the row */
+const B2B = { businessUnit: { code: "B2B" } } as const;
+/** service lines with their own Assigned Sales per client (ClientLineSales) */
+const LINES = ["KAAS", "TAAS"];
+const lineSales = (code: string, user: Prisma.ClientLineSalesWhereInput): Prisma.ClientWhereInput => ({
+  lineSales: { some: { serviceLine: { code }, ...user } },
+});
+const CSR_NEW = { contains: "csr-new", mode: "insensitive" } as const;
+const ACTIVE_SALES = { endedAt: null, role: "SALES", user: { isActive: true } } as const;
+
+/** Enterprise SPOCs that go by Assigned Sales, for these salespeople: CSR (clients tagged CSR-NEW), KaaS, TaaS */
+const soldBy = (ids: string[]): Prisma.ClientSpocWhereInput => ({
+  OR: [
+    {
+      ...B2B,
+      serviceLine: { code: "CSR" },
+      client: { company: { subCategory: CSR_NEW }, assignments: { some: { endedAt: null, role: "SALES", userId: { in: ids } } } },
+    },
+    ...LINES.map((code) => ({ ...B2B, serviceLine: { code }, client: lineSales(code, { userId: { in: ids } }) })),
+  ],
+});
+/** all the others, spelled out: NOT over a missing registration or an empty tag would lose the row.
+ *  A line whose salespeople have all left stays with the owner too, or it would be on nobody's list. */
 const BY_OWNER: Prisma.ClientSpocWhereInput = {
   OR: [
     { businessUnit: { code: { not: "B2B" } } },
-    { serviceLine: { code: { not: "CSR" } } },
-    { client: { company: null } },
-    { client: { company: { subCategory: null } } },
-    { client: { company: { subCategory: { not: { contains: "csr-new" }, mode: "insensitive" } } } },
+    { serviceLine: { code: { notIn: ["CSR", ...LINES] } } },
+    {
+      serviceLine: { code: "CSR" },
+      OR: [
+        { client: { company: null } },
+        { client: { company: { subCategory: null } } },
+        { client: { company: { subCategory: { not: { contains: "csr-new" }, mode: "insensitive" } } } },
+        { client: { assignments: { none: ACTIVE_SALES } } },
+      ],
+    },
+    ...LINES.map((code) => ({ serviceLine: { code }, client: { lineSales: { none: { serviceLine: { code }, user: { isActive: true } } } } })),
   ],
 };
-const soldBy = (ids: string[]): Prisma.ClientSpocWhereInput => ({
-  AND: [BY_SALES, { client: { assignments: { some: { endedAt: null, role: "SALES", userId: { in: ids } } } } }],
-});
+/** CASPA "client has Assigned Sales": the client's own, or those of the SPOC's line */
+const HAS_SALES: Prisma.ClientSpocWhereInput = {
+  OR: [
+    { client: { assignments: { some: { endedAt: null, role: "SALES" } } } },
+    ...LINES.map((code) => ({ ...B2B, serviceLine: { code }, client: lineSales(code, {}) })),
+  ],
+};
 /** the call list of these people */
 const listOf = (ids: string[]): Prisma.ClientSpocWhereInput => ({ OR: [soldBy(ids), { AND: [BY_OWNER, { handlerId: { in: ids } }] }] });
 
@@ -132,7 +157,8 @@ const listWhere = async (req: Request, q: CallPriorityQuery): Promise<Prisma.Cli
     // the dashboard's filters only: who I may see is listScope's job
     ...(q.f ? [await spocListWhere({ user: req.user, scope: true }, listSpocsQuery.parse(Object.fromEntries(new URLSearchParams(q.f))))] : []),
     await ownerFilter(req, q),
-    { phone: { not: null }, client: { assignments: { some: { endedAt: null, role: "SALES" } } } },
+    { phone: { not: null } },
+    HAS_SALES,
   ],
 });
 
@@ -192,11 +218,14 @@ export const getCallPriority = async (req: Request, res: Response) => {
           id: true, firstName: true, lastName: true, designation: true, email: true, phone: true,
           callStatus: true, callStatusAt: true, lastCallAt: true, leadStage: true,
           salesStatus: { select: { id: true, label: true } },
+          businessUnit: { select: { code: true } },
+          serviceLine: { select: { code: true } },
           handler: USER,
           client: {
             select: {
               id: true, name: true,
               assignments: { where: { endedAt: null, role: "SALES" }, select: { user: USER } },
+              lineSales: { select: { user: USER, serviceLine: { select: { code: true } } } },
             },
           },
           _count: { select: { callEvents: true } },
@@ -214,6 +243,7 @@ export const getCallPriority = async (req: Request, res: Response) => {
       const s = toSpocResponse(raw, req.permissions!);
       const mails = bySpoc.get(s.id)!;
       const last = mails[mails.length - 1]!;
+      const ofLine = s.businessUnit.code === "B2B" ? s.client.lineSales.filter((a) => a.serviceLine.code === s.serviceLine.code) : [];
       return {
         spocId: s.id,
         name: `${s.firstName} ${s.lastName ?? ""}`.trim(),
@@ -221,7 +251,8 @@ export const getCallPriority = async (req: Request, res: Response) => {
         email: s.email,
         phone: s.phone,
         client: { id: s.client.id, name: s.client.name },
-        assignedSales: s.client.assignments.map((a) => who(a.user)!),
+        // the salespeople of the SPOC's own line when it has them (KaaS / TaaS), else the client's
+        assignedSales: (ofLine.length ? ofLine : s.client.assignments).map((a) => who(a.user)!),
         owner: who(s.handler),
         canOpen: canOpen.has(s.id),
         campaigns: [...new Map(mails.map((m) => [m.campaign.id, m.campaign])).values()],
@@ -394,9 +425,8 @@ export const callsWaitingFor = async (req: Request) => {
       sentAt: { gte: from, lt: to },
       campaign: { channel: "EMAIL" },
       spoc: {
-        AND: [listOf([req.user.id]), { OR: [{ lastCallAt: null }, { lastCallAt: { lt: from } }] }],
+        AND: [listOf([req.user.id]), HAS_SALES, { OR: [{ lastCallAt: null }, { lastCallAt: { lt: from } }] }],
         phone: { not: null },
-        client: { assignments: { some: { endedAt: null, role: "SALES" } } },
       },
     },
     select: { spocId: true, spoc: { select: { phone: true } } },

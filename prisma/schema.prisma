@@ -449,6 +449,7 @@ model ServiceLine {
   users       UserServiceLine[]
   clientSpocs ClientSpoc[]
   clients     ClientServiceLine[]
+  lineSales   ClientLineSales[]
 
   weeklyReviews WeeklyReview[]
 
@@ -561,6 +562,7 @@ model User {
   technologiesAdded ClientTechnology[] @relation("TechnologyAddedBy")
 
   clientAssignments       ClientAssignment[]     @relation("ClientAssignedTo")
+  lineSales               ClientLineSales[]
   clientAssignmentsGiven  ClientAssignment[]     @relation("ClientAssignedBy")
   runQuotas               RunQuota[]             @relation("RunQuotaUser")
   runQuotasCreated        RunQuota[]             @relation("RunQuotaCreatedBy")
@@ -790,6 +792,7 @@ model Client {
   // add-ons (21 Nov 2026 restructure): one table per topic, any client can have any
   // service lines = the lines of the client's active SPOCs, kept by a database trigger on ClientSpoc
   serviceLines        ClientServiceLine[]
+  lineSales           ClientLineSales[]
   company             ClientCompany?
   csr                 ClientCsr?
   govt                ClientGovt?
@@ -871,6 +874,24 @@ model ClientAssignment {
   @@index([clientId, endedAt])
   @@index([userId, endedAt])
   @@index([assignedById, endedAt])
+}
+
+/// CASPA tbl_csr.assign_kaas / assign_taas: a B2B client's Assigned Sales for ONE service line. Read by Call Priority
+/// only; it gives no access to the client and is not the general Assigned Sales (ClientAssignment role SALES).
+model ClientLineSales {
+  id            String      @id @default(uuid())
+  clientId      String
+  client        Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serviceLineId String
+  serviceLine   ServiceLine @relation(fields: [serviceLineId], references: [id])
+  note          String?
+  createdAt     DateTime    @default(now())
+
+  @@unique([clientId, serviceLineId, userId])
+  @@index([userId, serviceLineId])
+  @@index([serviceLineId])
 }
 
 // every address of a client — HQ, branches, dev centres, plants
@@ -1802,11 +1823,11 @@ model Notification {
   referenceId   String
   referenceType NotificationReferenceType
 
-  isRead Boolean   @default(false)
-  readAt DateTime?
+  isRead   Boolean   @default(false)
+  readAt   DateTime?
   // must-read (25 Dec 2026): opens in a pop-up at login that can't be dismissed until the person
   // presses "Got it" on it; "mark all read" never clears it
-  priority Boolean @default(false)
+  priority Boolean   @default(false)
 
   createdAt DateTime @default(now())
 

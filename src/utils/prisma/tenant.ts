@@ -95,6 +95,7 @@ const VIA_PARENT: Record<string, (t: string) => object> = {
   ImpersonationLog: (t) => ({ impersonator: { tenantId: t } }),
   ClientAssignment: byClient,
   ClientServiceLine: byClient,
+  ClientLineSales: byClient,
   ClientCsr: byClient,
   ClientGovt: byClient,
   ClientLocation: byClient,
