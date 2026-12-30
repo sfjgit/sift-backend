@@ -171,6 +171,45 @@ const clientCols = (c: ClientRow | undefined) => ({
   category: c?.company?.category?.label ?? "",
 });
 
+/** WA Create Campaign's 🔍 More filters (CASPA): picked in the browser from the rows shown, so the same comparison here */
+export const waMoreBody = z
+  .object({
+    q: z.string().trim().max(200), inst: z.string().max(500), cat: z.string().max(200), type: z.string().max(200), state: z.string().max(200), des: z.string().max(500),
+  })
+  .partial()
+  .strict();
+
+/** 🔁 Repeat daily, "All contacts of the filters": every SPOC the list would show on all its pages, in its order */
+export async function waPlanIds(req: Request, more: z.infer<typeof waMoreBody> = {}): Promise<string[]> {
+  const q = req.validatedQuery as z.infer<typeof waListQuery>;
+  const skip = q.skipMsg?.toLowerCase();
+  const rows = (await roster(req))
+    .filter((r) => (q.stage === "all" || r.stage === q.stage) && !(skip && (r.programmes.has(q.skipMsg!) || r.programmes.has(skip))))
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+  const text = more.q?.toLowerCase();
+  if (!text && !more.inst && !more.cat && !more.type && !more.state && !more.des) return rows.map((r) => r.id);
+  const keep = new Set<string>();
+  for (let i = 0; i < rows.length; i += 5000) {
+    const part = rows.slice(i, i + 5000);
+    const [spocs, clients] = await Promise.all([
+      prisma.clientSpoc.findMany({ where: { id: { in: part.map((r) => r.id) } }, select: { id: true, firstName: true, lastName: true, designation: true } }),
+      prisma.client.findMany({ where: { id: { in: [...new Set(part.map((r) => r.clientId))] } }, select: clientSel }),
+    ]);
+    const sp = new Map(spocs.map((s) => [s.id, s]));
+    const cl = new Map(clients.map((c) => [c.id, clientCols(c)]));
+    for (const r of part) {
+      const s = sp.get(r.id);
+      const c = cl.get(r.clientId);
+      if (!s || !c) continue;
+      const same = (want: string | undefined, v: string) => !want || v.trim() === want;
+      if (!same(more.inst, c.institute) || !same(more.cat, c.category) || !same(more.type, c.instType) || !same(more.state, c.instState) || !same(more.des, s.designation ?? "")) continue;
+      if (text && ![[s.firstName, s.lastName].filter(Boolean).join(" "), c.institute, r.mobile, s.designation, c.district].some((v) => (v ?? "").toLowerCase().includes(text))) continue;
+      keep.add(r.id);
+    }
+  }
+  return rows.filter((r) => keep.has(r.id)).map((r) => r.id);
+}
+
 export const waList = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof waListQuery>;
   let rows = await roster(req);

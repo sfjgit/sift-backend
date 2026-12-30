@@ -102,6 +102,72 @@ export const waCampCreateBody = z.object({
   scheduledAt: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, "Pick the date and time."),
 });
 
+type Contact = { id: string; clientId: string; mobile: string };
+type Msg = { id: string; name: string; template: { id: string; body: string } };
+
+/** one WhatsApp campaign waiting for its 2 levels — from 📅 Schedule, or one day's batch of a 🔁 daily plan */
+export async function makeWaCampaign(
+  tx: Prisma.TransactionClient,
+  o: { tenantId: string; creatorId: string; msg: Msg; ok: Contact[]; day: string; time: string; plan?: { id: string; list: string } },
+) {
+  const { tenantId, creatorId, msg, ok, day, time, plan } = o;
+  const at = new Date(`${day}T${time}:00+05:30`);
+  // CASPA's levels: a level whose approver is the creator is approved at once; no Level 1 → Level 2 is pending now
+  const { l1, l2 } = await waChain(tenantId, creatorId);
+  const now = new Date();
+  const l1Status = !l1 ? "skipped" : l1 === creatorId ? "approved" : "pending";
+  let l2Status = l2 === creatorId ? "approved" : "waiting";
+  if (l1Status !== "pending" && l2Status === "waiting") l2Status = "pending";
+  const final = l1Status !== "pending" && l2Status === "approved";
+  const spocStatus = final ? "approved" : l1Status === "pending" ? "pending_approval1" : "pending_approval2";
+
+  const year = now.getFullYear();
+  const soFar = await tx.campaign.count({ where: { createdAt: { gte: new Date(`${year}-01-01`) } } });
+  const c = await tx.campaign.create({
+    data: {
+      tenantId,
+      name: `WhatsApp · ${msg.name}${plan ? ` · ${plan.list}` : ""} · ${day} ${time}`,
+      campaignNo: `CMP-${year}-${String(soFar + 1).padStart(4, "0")}`,
+      channel: "WHATSAPP",
+      status: final ? "SCHEDULED" : "DRAFT", // DRAFT: n8n's due list never sees it until Level 2 approves
+      scheduledAt: at,
+      campaignDate: new Date(`${day}T00:00:00Z`),
+      campaignTime: time,
+      audience: { spocIds: ok.map((x) => x.id) },
+      skipAlreadyCampaigned: false,
+      createdById: creatorId,
+      waProgrammeId: msg.id,
+      waTemplateId: msg.template.id,
+      messages: { create: [{ stage: "FRESH", subject: null, body: msg.template.body }] },
+    },
+    select: { id: true, campaignNo: true },
+  });
+  // the recipients exist from now, so "already got this message" and the contact's history count them
+  await tx.campaignRecipient.createMany({
+    data: ok.map((x) => ({ campaignId: c.id, spocId: x.id, clientId: x.clientId, stage: "FRESH" as const, phone: x.mobile, status: "PENDING" as const })),
+    skipDuplicates: true,
+  });
+  await tx.waCampaignApproval.create({
+    data: {
+      tenantId,
+      campaignId: c.id,
+      planId: plan?.id ?? null,
+      createdById: creatorId,
+      scheduledAt: at,
+      spocCount: ok.length,
+      l1UserId: l1,
+      l1Status,
+      l1At: l1Status === "approved" ? now : null,
+      l2UserId: l2,
+      l2Status,
+      l2At: l2Status === "approved" ? now : null,
+      status: final ? "approved" : "pending",
+      spocs: { create: ok.map((x) => ({ spocId: x.id, mobile: x.mobile, status: spocStatus })) },
+    },
+  });
+  return { id: c.id, campaignNo: c.campaignNo, l1, l2, l1Status, l2Status, final };
+}
+
 type Skip = { spocId: string; name: string; text: string };
 
 export const createWaCampaign = async (req: Request, res: Response) => {
@@ -140,67 +206,16 @@ export const createWaCampaign = async (req: Request, res: Response) => {
   }
   if (!ok.length) throw ApiError(400, "None of the selected contacts have a valid mobile in your list.", "NOTHING_LEFT");
 
-  // CASPA's levels: a level whose approver is the creator is approved at once; no Level 1 → Level 2 is pending now
-  const { l1, l2 } = await waChain(tenantId, uid);
-  const now = new Date();
-  const l1Status = !l1 ? "skipped" : l1 === uid ? "approved" : "pending";
-  let l2Status = l2 === uid ? "approved" : "waiting";
-  if (l1Status !== "pending" && l2Status === "waiting") l2Status = "pending";
-  const final = l1Status !== "pending" && l2Status === "approved";
-  const spocStatus = final ? "approved" : l1Status === "pending" ? "pending_approval1" : "pending_approval2";
-
-  const year = now.getFullYear();
-  const soFar = await prisma.campaign.count({ where: { createdAt: { gte: new Date(`${year}-01-01`) } } });
-  const created = await prisma.$transaction(async (tx) => {
-    const c = await tx.campaign.create({
-      data: {
-        tenantId,
-        name: `WhatsApp · ${msg.name} · ${day} ${time}`,
-        campaignNo: `CMP-${year}-${String(soFar + 1).padStart(4, "0")}`,
-        channel: "WHATSAPP",
-        status: final ? "SCHEDULED" : "DRAFT", // DRAFT: n8n's due list never sees it until Level 2 approves
-        scheduledAt: at,
-        campaignDate: new Date(`${day}T00:00:00Z`),
-        campaignTime: time,
-        audience: { spocIds: ok.map((o) => o.id) },
-        skipAlreadyCampaigned: false,
-        createdById: uid,
-        waProgrammeId: msg.id,
-        waTemplateId: msg.template!.id,
-        messages: { create: [{ stage: "FRESH", subject: null, body: msg.template!.body }] },
-      },
-      select: { id: true, campaignNo: true },
-    });
-    // the recipients exist from now, so "already got this message" and the contact's history count them
-    await tx.campaignRecipient.createMany({
-      data: ok.map((o) => ({ campaignId: c.id, spocId: o.id, clientId: o.clientId, stage: "FRESH" as const, phone: o.mobile, status: "PENDING" as const })),
-      skipDuplicates: true,
-    });
-    await tx.waCampaignApproval.create({
-      data: {
-        tenantId,
-        campaignId: c.id,
-        createdById: uid,
-        scheduledAt: at,
-        spocCount: ok.length,
-        l1UserId: l1,
-        l1Status,
-        l1At: l1Status === "approved" ? now : null,
-        l2UserId: l2,
-        l2Status,
-        l2At: l2Status === "approved" ? now : null,
-        status: final ? "approved" : "pending",
-        spocs: { create: ok.map((o) => ({ spocId: o.id, mobile: o.mobile, status: spocStatus })) },
-      },
-    });
-    return c;
-  });
+  const made = await prisma.$transaction((tx) =>
+    makeWaCampaign(tx, { tenantId, creatorId: uid, msg: { id: msg.id, name: msg.name, template: msg.template! }, ok, day, time }),
+  );
+  const { l1, l2, l1Status, l2Status, final } = made;
   const names = await userNames([l1, l2]);
   res.status(201).json({
     success: true,
     data: {
-      campaignId: created.id,
-      campaignNo: created.campaignNo,
+      campaignId: made.id,
+      campaignNo: made.campaignNo,
       message: msg.name,
       count: ok.length,
       skipped,
@@ -216,18 +231,21 @@ export const createWaCampaign = async (req: Request, res: Response) => {
    view=mine     waiting for me now (I am the pending level's approver)
    view=created  the campaigns I created (G6 📜 My WhatsApp campaigns)
    view=all      super admins everything; others what they created or approve
-   Campaigns made from e-mail campaigns (source=email, CASPA WAEM-) are approved elsewhere (G9) and left out here. */
+   kind=all | sched | email (CASPA, 23 Dec 2026): WhatsApp only, or made from an e-mail campaign (CASPA WAEM-…). The
+   e-mail ones have one level that EITHER WAEM approver decides, so they wait for both of them. */
 
-const mineWhere = (uid: string) => ({
+const mineWhere = (uid: string, waem: boolean) => ({
   OR: [
     { l1UserId: uid, l1Status: "pending" },
     { l2UserId: uid, l2Status: "pending" },
+    ...(waem ? [{ source: "email", l2Status: "pending" }] : []),
   ],
 });
+const isWaemApprover = async (req: Request) => (await waemApprovers(req.user.tenantId)).some((a) => a.id === req.user.id);
 
 export const waApprCount = async (req: Request, res: Response) => {
   const mine = await prisma.waCampaignApproval.count({
-    where: { tenantId: req.user.tenantId, status: "pending", source: "manual", ...mineWhere(req.user.id) },
+    where: { tenantId: req.user.tenantId, status: "pending", ...mineWhere(req.user.id, await isWaemApprover(req)) },
   });
   res.json({ success: true, data: { mine } });
 };
@@ -235,26 +253,34 @@ export const waApprCount = async (req: Request, res: Response) => {
 export const waApprListQuery = z.object({
   view: z.enum(["mine", "created", "all"]).default("mine"),
   status: z.enum(["any", "pending", "approved", "rejected"]).default("any"),
+  kind: z.enum(["all", "sched", "email"]).default("all"),
 });
 
 export const waApprList = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof waApprListQuery>;
   const uid = req.user.id;
+  const approvers = await waemApprovers(req.user.tenantId);
+  const waem = approvers.some((a) => a.id === uid);
   const view =
     q.view === "mine"
-      ? mineWhere(uid)
+      ? mineWhere(uid, waem)
       : q.view === "created"
         ? { createdById: uid }
         : req.user.isSuperAdmin
           ? {}
-          : { OR: [{ createdById: uid }, { l1UserId: uid }, { l2UserId: uid }] };
+          : { OR: [{ createdById: uid }, { l1UserId: uid }, { l2UserId: uid }, ...(waem ? [{ source: "email" }] : [])] };
   const rows = await prisma.waCampaignApproval.findMany({
-    where: { tenantId: req.user.tenantId, source: "manual", ...view, ...(q.status !== "any" && { status: q.status }) },
+    where: {
+      tenantId: req.user.tenantId,
+      ...view,
+      ...(q.kind !== "all" && { source: q.kind === "email" ? "email" : "manual" }),
+      ...(q.status !== "any" && { status: q.status }),
+    },
     orderBy: { createdAt: "desc" },
     take: 500,
     include: {
       campaign: {
-        select: { id: true, campaignNo: true, name: true, status: true, dispatchedAt: true, waProgramme: { select: { name: true } } },
+        select: { id: true, campaignNo: true, name: true, status: true, dispatchedAt: true, waProgrammeId: true, waProgramme: { select: { name: true } } },
       },
       spocs: {
         take: 1000,
@@ -278,14 +304,19 @@ export const waApprList = async (req: Request, res: Response) => {
   const data = rows
     .map((r) => {
       const lvl = r.status !== "pending" ? 0 : r.l1Status === "pending" ? 1 : r.l2Status === "pending" ? 2 : 0;
-      const myTurn = (lvl === 1 && r.l1UserId === uid) || (lvl === 2 && r.l2UserId === uid);
+      const myTurn = (lvl === 1 && r.l1UserId === uid) || (lvl === 2 && (r.l2UserId === uid || (waem && r.source === "email")));
       return {
         id: r.id, campaignId: r.campaignId, campaignNo: r.campaign.campaignNo, campaignName: r.campaign.name,
         campaignStatus: r.campaign.status, sentAt: r.campaign.dispatchedAt,
-        message: r.campaign.waProgramme?.name ?? "", scheduledAt: r.scheduledAt, createdAt: r.createdAt,
+        kind: r.source === "email" ? ("email" as const) : ("sched" as const), daily: !!r.planId,
+        message: r.campaign.waProgramme?.name ?? "", messageId: r.campaign.waProgrammeId, scheduledAt: r.scheduledAt, createdAt: r.createdAt,
         createdBy: nm(r.createdById), spocCount: r.spocCount, status: r.status, level: lvl, myTurn,
         l1: { name: nm(r.l1UserId), status: r.l1Status, at: r.l1At, note: r.l1Note },
-        l2: { name: nm(r.l2UserId), status: r.l2Status, at: r.l2At, note: r.l2Note },
+        l2: {
+          // CASPA "Siva or Harshida": either of them may decide an e-mail-born campaign
+          name: r.source === "email" && r.l2Status === "pending" ? approvers.map((a) => a.name).join(" or ") || "—" : nm(r.l2UserId),
+          status: r.l2Status, at: r.l2At, note: r.l2Note,
+        },
         recipients: r.spocs.map((x) => ({
           spocId: x.spocId, clientId: x.spoc.clientId, client: x.spoc.client.name,
           category: x.spoc.client.company?.category?.label ?? "",
@@ -303,6 +334,9 @@ export const waApprList = async (req: Request, res: Response) => {
 export const waApprDecideBody = z.object({
   /** approve: the ticked SPOCs (the rest at this level are rejected); omitted = all of them */
   spocIds: z.array(z.string().uuid()).optional(),
+  /** the un-ticked ones, all others are approved — the list shows at most 1,000 contacts of a campaign, so naming the
+   *  ticked ones would reject every contact beyond it */
+  exceptIds: z.array(z.string().uuid()).optional(),
   /** CASPA (7 Dec 2026): a comment is required */
   note: z.string().trim().min(1, "A comment is required.").max(500),
 });
@@ -342,6 +376,8 @@ const decideWa = (act: "approve" | "reject") => async (req: Request, res: Respon
       return { status: "rejected" as const };
     }
     const to = lvl === 1 ? "pending_approval2" : "approved";
+    if (b.exceptIds?.length)
+      await tx.waCampaignApprovalSpoc.updateMany({ where: { approvalId: id, status: from, spocId: { in: b.exceptIds } }, data: { status: "rejected" } });
     if (b.spocIds) {
       await tx.waCampaignApprovalSpoc.updateMany({ where: { approvalId: id, status: from, spocId: { in: b.spocIds } }, data: { status: to } });
       await tx.waCampaignApprovalSpoc.updateMany({ where: { approvalId: id, status: from }, data: { status: "rejected" } });

@@ -28,6 +28,7 @@ export const runWithChanges = <T>(ctx: Partial<ChangeCtx>, fn: () => T): T =>
 const SKIP = new Set([
   "ChangeLog", "RefreshToken", "AuthLogs", "ImpersonationLog", "AuditLog", "ClientActivity", "Notification",
   "StepRunEvent", "TicketAttachment", "TicketEvent", "AiAuditLog", "AiThread", "AiTurn", "AiAnswerMemory", "Tenant", "SystemAlert",
+  "WaDailyPlanContact", // a daily plan's working list: tens of thousands of rows, each only ticked off once
 ]);
 export const isTracked = (model: string | undefined) => !!model && !SKIP.has(model);
 

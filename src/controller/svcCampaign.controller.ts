@@ -22,6 +22,7 @@ import { Request, Response } from "express";
 import { z } from "zod";
 import { CampaignStage, MessageEventType, Prisma, RecipientStatus } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
+import { wakePlans } from "@/services/waDailyPlan.service";
 import { ApiError, notFound } from "@/utils/httpError";
 import { runInTenant } from "@/utils/prisma/tenant";
 import { audienceWhere } from "@/controller/campaign.controller";
@@ -349,6 +350,7 @@ export const svcWebhook = async (req: Request, res: Response) => {
 
 // ── 0. GET /svc/campaigns/due  (n8n asks what to send: scheduled, due, with someone still pending)
 export const svcDue = async (_req: Request, res: Response) => {
+  await wakePlans(); // 🔁 daily WhatsApp plans: make the batches that are due (they wait for approval, never listed here yet)
   const now = new Date();
   const rows = await prisma.campaign.findMany({
     where: {

@@ -43,6 +43,9 @@ WhatsApp sends from the CRM (the 1:1 pop-up and "WhatsApp selected") arrive here
 ```
 For each, pull the audience (step 1) and confirm the dispatch (step 2) as usual.
 
+This poll also makes the batches of the 🔁 daily WhatsApp plans that are due (2 days ahead; they wait for approval
+and are listed here only once approved and due). A poll that finds a batch to make can take some seconds longer.
+
 ### WhatsApp template sends
 WhatsApp only lets a business start a chat with a **provider-approved template**. When the
 campaign is a template send, each recipient in step 1 also carries:

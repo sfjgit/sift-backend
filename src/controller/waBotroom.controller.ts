@@ -5,7 +5,7 @@
 // PERSONAL version of 11 Dec 2026): "what your WhatsApp team did for you". Every robot talks about THIS person's own
 // WhatsApp work only — read-only, real data only, nothing invented:
 //   Outreach   today: sent / delivered / read; my campaigns waiting for approval
-//   Replies    today and last 7 days: my contacts who replied
+//   Replies    today and last 7 days: my contacts who replied; how many still wait for my answer
 //   Retry      last 7 days: my messages sent again after they failed; failed this week
 //   Follow-up  last 7 days: another message to a contact I had already messaged
 //   Watcher    today: my failed messages; the most common reason this week
@@ -21,6 +21,7 @@
 import { Request, Response } from "express";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
+import { waRepliesToAnswer } from "@/controller/replies.controller";
 
 const IST_MS = 330 * 60_000;
 const DAY_MS = 86_400_000;
@@ -47,6 +48,7 @@ export const waBotroom = async (req: Request, res: Response) => {
   const week = istMidnight(6); // CASPA: CURDATE() - INTERVAL 6 DAY
   const month = new Date(Date.now() - 30 * DAY_MS);
 
+  const toAnswer = await waRepliesToAnswer(req);
   // my WhatsApp messages of the last 30 days (the older ones only to tell a retry / follow-up from a first message)
   const recs = await prisma.campaignRecipient.findMany({
     where: {
@@ -124,12 +126,13 @@ export const waBotroom = async (req: Request, res: Response) => {
     },
   });
   const feed: FeedLine[] = [];
-  let waiting = 0, approved7 = 0, rejected7 = 0;
+  // counted apart from the 30 latest above: a daily plan alone can have more than that
+  const waiting = await prisma.waCampaignApproval.count({ where: { tenantId, createdById: uid, status: "pending" } });
+  let approved7 = 0, rejected7 = 0;
   for (const a of appr) {
     const name = a.campaign.campaignNo ? `${a.campaign.campaignNo} · ${a.campaign.name}` : a.campaign.name;
     const at = a.status === "pending" ? a.createdAt : a.l2At ?? a.l1At ?? a.createdAt;
     if (a.status === "pending") {
-      waiting++;
       feed.push({ at: at.toISOString(), bot: "outreach", icon: "⏳", text: `Your campaign ${name} (${a.spocCount} contacts) is waiting for approval`, status: "wait" });
     } else if (a.status === "approved") {
       if (at >= week) approved7++;
@@ -216,10 +219,11 @@ export const waBotroom = async (req: Request, res: Response) => {
       say: `Today I sent ${tToday.sent} of your messages: ${tToday.delivered} delivered, ${tToday.read} read.${waiting ? ` ${waiting} of your campaign(s) are waiting for approval.` : ""}`,
     },
     replies: {
-      state: "idle",
+      state: toAnswer ? "waiting" : "idle",
       metric: `Today: ${tToday.replied} of your contacts replied`,
       last: `Last 7 days: ${t7.replied} replies to your messages`,
-      say: `${tToday.replied} of your contacts replied today. This week: ${t7.replied}.`,
+      // CASPA: "— n reply(s) are waiting for your answer" / "Nothing waiting for your answer."
+      say: `${tToday.replied} of your contacts replied today. This week: ${t7.replied}. ${toAnswer ? `${toAnswer} repl${toAnswer === 1 ? "y is" : "ies are"} waiting for your answer.` : "Nothing is waiting for your answer."}`,
     },
     retry: {
       state: "idle",
@@ -265,7 +269,7 @@ export const waBotroom = async (req: Request, res: Response) => {
     data: {
       counters: {
         sentToday: tToday.sent, deliveredToday: tToday.delivered, readToday: tToday.read,
-        repliedToday: tToday.replied, failedToday: tToday.failed, campWaiting: waiting,
+        repliedToday: tToday.replied, failedToday: tToday.failed, repliesToAnswer: toAnswer, campWaiting: waiting,
       },
       week: { ...t7, retries: retries7, followups: followups7, campApproved: approved7, campRejected: rejected7 },
       bots,
