@@ -7,12 +7,12 @@ import { authenticateUser } from "@/middleware/auth";
 import { authorize } from "@/middleware/authorize";
 import { validate } from "@/validators/validator";
 import {
-  spocActivityClients, spocActivityDashboard, spocActivityExport, spocActivityQuery,
+  spocActivityClients, spocActivityClientsQuery, spocActivityDashboard, spocActivityExport, spocActivityQuery,
 } from "@/controller/spocActivityDashboard.controller";
 
 const router = Router();
 router.use(authenticateUser);
 router.get("/", authorize("spocs.read"), validate.query(spocActivityQuery), spocActivityDashboard);
-router.get("/clients", authorize("spocs.read"), validate.query(spocActivityQuery), spocActivityClients);
+router.get("/clients", authorize("spocs.read"), validate.query(spocActivityClientsQuery), spocActivityClients);
 router.get("/export", authorize("spocs.read"), validate.query(spocActivityQuery), spocActivityExport);
 export default router;

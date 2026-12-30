@@ -5,7 +5,7 @@
 // logged against the SPOCs you can see, across people and service lines.
 //   GET /spoc-activity          cards, service-line tabs, charts, the people tables, call-back list, filter
 //                               options and one page of SPOC rows — all under the same filters
-//   GET /spoc-activity/clients  the clients behind "Total clients" (in scope; with / without SPOCs)
+//   GET /spoc-activity/clients  the clients behind "Total clients" (in scope; with / without SPOCs), 100 at a time
 //   GET /spoc-activity/export   CSV of every filtered SPOC (super admins — CASPA: admins only)
 //
 // sift's data for CASPA's JSON logs on tbl_spoc_list:
@@ -17,7 +17,8 @@
 // see only entries logged by the people in their scope in the person tables, as CASPA's "own entries".
 // Last activity = the newest comment / task / mail mark / call / meeting / status change on the SPOC (CASPA
 // read updated_at, which sift also bumps on imports — that would make every SPOC look "active today").
-// Per request the figures are built once into a temp table; every block below reads it.
+// The figures are built once into a temp table and kept 15 minutes per person + filters, as CASPA does. Rows are kept
+// apart from them, ten pages at a time: turning a page or sorting does not count everything again.
 
 import { Request, Response } from "express";
 import { Prisma } from "@prisma/client";
@@ -28,6 +29,7 @@ import { ApiError } from "@/utils/httpError";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const PAGE = 50;
+const BLOCK = 10 * PAGE;
 const CALL_STATUSES = [
   "NO_ANSWER", "BUSY", "SWITCHED_OFF", "WRONG_NUMBER", "NUMBER_NOT_AVAILABLE", "CONNECTED_NOT_RELEVANT",
   "CONNECTED_ASK_TO_CALL_LATER", "CONNECTED_INTERESTED", "CONNECTED_MEETING_REQUESTED", "MEETING_FIXED",
@@ -102,6 +104,9 @@ async function who(req: Request) {
   return { ids, wide: ids === null };
 }
 
+/** the line's name as CASPA writes it */
+const SL_NAME = Prisma.sql`(CASE sl.code WHEN 'KAAS' THEN 'KaaS' WHEN 'TAAS' THEN 'TaaS' ELSE coalesce(sl.code, sl.name) END)`;
+
 /** the per-SPOC table for the viewer's scope, as a temp table "sad_t" */
 async function buildBase(tx: Tx, req: Request, ids: string[] | null) {
   const tenant = req.user.tenantId;
@@ -155,7 +160,7 @@ async function buildBase(tx: Tx, req: Request, ids: string[] | null) {
       s."handlerId" handler_id, trim(h."firstName" || ' ' || coalesce(h."lastName", '')) added_by,
       c.name client_name, co."categoryId" ccat_id, coalesce(cat.label, '') ccat, coalesce(ind.label, '') industry,
       csr.v csr_spent,
-      CASE sl.code WHEN 'KAAS' THEN 'KaaS' WHEN 'TAAS' THEN 'TaaS' ELSE coalesce(sl.code, sl.name) END sl,
+      ${SL_NAME} sl,
       coalesce(loc.city, loc.name, '') loc, s."distanceKm" dist,
       coalesce(nt.n, 0)::int n_com, coalesce(tk.n, 0)::int n_task, coalesce(tk.o, 0)::int t_open,
       coalesce(tk.p, 0)::int t_inprog, coalesce(tk.d, 0)::int t_closed, coalesce(ml.n, 0)::int n_mail,
@@ -175,8 +180,7 @@ async function buildBase(tx: Tx, req: Request, ids: string[] | null) {
     LEFT JOIN notes nt ON nt.id = s.id LEFT JOIN tasks tk ON tk.id = s.id
     LEFT JOIN mails ml ON ml.id = s.id LEFT JOIN calls cl ON cl.id = s.id
     LEFT JOIN csr ON csr.id = c.id LEFT JOIN devs dv ON dv.id = c.id AND dv.code = (CASE WHEN sl.code = ANY(${Object.keys(DEV_TEAM)}) THEN sl.code ELSE '*' END) LEFT JOIN sales sa ON sa.id = c.id`;
-  await tx.$executeRaw`CREATE INDEX ON sad_t (id)`;
-  await tx.$executeRaw`ANALYZE sad_t`;
+  await tx.$executeRaw`ANALYZE sad_t (id, client_id, handler_id, cs)`;
 }
 
 const ACT = Prisma.sql`(t.n_com + t.n_task + t.n_mail + t.n_meet + t.n_calls > 0 OR t.cs <> '')`;
@@ -187,7 +191,7 @@ const HAS_SQL: Record<(typeof HAS)[number], Prisma.Sql> = {
 };
 
 /** CASPA $w_all (+ sl unless skipSl). Returns a WHERE body over alias t. */
-async function filtersSql(tx: Tx, q: Q, ids: string[] | null, skipSl = false): Promise<Prisma.Sql> {
+function filtersSql(req: Request, q: Q, ids: string[] | null, skipSl = false): Prisma.Sql {
   const w: Prisma.Sql[] = [Prisma.sql`true`];
   if (q.asales) w.push(Prisma.sql`${q.asales} = ANY(t.sales_ids)`);
   if (q.addedBy) w.push(Prisma.sql`t.handler_id = ${q.addedBy}`);
@@ -207,7 +211,9 @@ async function filtersSql(tx: Tx, q: Q, ids: string[] | null, skipSl = false): P
   if (q.activity === "without") w.push(Prisma.sql`NOT ${ACT}`);
   if (q.q) {
     const like = `%${q.q}%`;
-    w.push(Prisma.sql`(t.name ILIKE ${like} OR t.client_name ILIKE ${like} OR t.email ILIKE ${like} OR t.phone ILIKE ${like})`);
+    // a contact this person may not see cannot be found by typing it either
+    const contact = req.permissions?.["spocs.view_contact"] ? Prisma.sql`OR t.email ILIKE ${like} OR t.phone ILIKE ${like}` : Prisma.empty;
+    w.push(Prisma.sql`(t.name ILIKE ${like} OR t.client_name ILIKE ${like} ${contact})`);
   }
   if (q.from) w.push(Prisma.sql`${istDate("t.last_activity")} >= ${q.from}::date`);
   if (q.to) w.push(Prisma.sql`${istDate("t.last_activity")} <= ${q.to}::date`);
@@ -223,7 +229,6 @@ async function filtersSql(tx: Tx, q: Q, ids: string[] | null, skipSl = false): P
     if (ids) ev.push(Prisma.sql`e."calledById" = ANY(${ids})`);
     w.push(Prisma.sql`EXISTS (SELECT 1 FROM "SpocCallEvent" e WHERE ${Prisma.join(ev, " AND ")})`);
   }
-  void tx;
   return Prisma.join(w, " AND ");
 }
 
@@ -234,38 +239,51 @@ const names = async (ids: string[]) => {
   return new Map(us.map((u) => [u.id, `${u.firstName} ${u.lastName ?? ""}`.trim()]));
 };
 
+/** the SPOCs of this person's view as a condition on "ClientSpoc" s (the rows of sad_t), in one service line if asked */
+const spocSql = (req: Request, ids: string[] | null, sl?: string) => Prisma.sql`
+  s."isActive" = true AND (s."dataFlag" IS NULL OR s."dataFlag" <> 'BOTH_WRONG')
+  ${ids ? Prisma.sql`AND ${req.scope === "ASSIGNED_CLIENTS" ? associateSpocSql(ids) : Prisma.sql`s."handlerId" = ANY(${ids})`}` : Prisma.empty}
+  ${sl ? Prisma.sql`AND s."serviceLineId" IN (SELECT sl.id FROM "ServiceLine" sl WHERE ${SL_NAME} = ${sl})` : Prisma.empty}`;
+
+/** CASPA $SAD_CL_WHERE: clients assigned to them or with a SPOC of theirs (wide: every client), in the picked category */
+const clientsSql = (req: Request, q: Q, ids: string[] | null) => Prisma.sql`
+  c."tenantId" = ${req.user.tenantId} AND c."deletedAt" IS NULL
+  ${ids
+    ? Prisma.sql`AND (EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a."userId" = ANY(${ids}) AND a."endedAt" IS NULL)
+        OR EXISTS (SELECT 1 FROM "ClientSpoc" s WHERE s."clientId" = c.id AND ${spocSql(req, ids)}))`
+    : Prisma.empty}
+  ${!q.ccat ? Prisma.empty : q.ccat === "__none" ? Prisma.sql`AND co."categoryId" IS NULL` : Prisma.sql`AND co."categoryId" = ${q.ccat}`}`;
+const withSpocSql = (req: Request, q: Q, ids: string[] | null) =>
+  Prisma.sql`EXISTS (SELECT 1 FROM "ClientSpoc" s WHERE s."clientId" = c.id AND ${spocSql(req, ids, q.sl)})`;
+
 // CASPA caches the heavy figures per user + filters for 15 minutes ("↻ Refresh now" = nocache=1)
-const CACHE = new Map<string, { at: number; data: unknown }>();
+type Row = Record<string, unknown>;
+type Group = { k: string; a: string | null; b: string | null; c: string | null; n: bigint; at: Date | null };
+const OPTIONS = new Map<string, { at: number; rows: Group[] }>();
+const FIGURES = new Map<string, { at: number; data: Awaited<ReturnType<typeof figures>> }>();
+const ROWS = new Map<string, { at: number; rows: Row[] }>();
 const TTL = 15 * 60_000;
+const keep = <T>(m: Map<string, T>, k: string, v: T, max: number) => {
+  while (m.size >= max) m.delete(m.keys().next().value as string);
+  m.set(k, v);
+};
+/** a row as the screen gets it: no working columns, and no contact for a person who may not see it */
+const clean = (req: Request, { k: _k, dev_ids: _d, sales_ids: _s, ...r }: Row): Row =>
+  req.permissions?.["spocs.view_contact"] ? r : { ...r, email: "", phone: "" };
 const DEVS = Prisma.sql`unnest(CASE WHEN cardinality(t.dev_ids) = 0 THEN ARRAY['']::text[] ELSE t.dev_ids END)`;
 
-// ── GET /spoc-activity
-export const spocActivityDashboard = async (req: Request, res: Response) => {
-  const q = req.validatedQuery as Q;
-  const key = `${req.user.id}|${JSON.stringify({ ...q, nocache: undefined })}`;
-  const hit = CACHE.get(key);
-  if (hit && !req.query.nocache && Date.now() - hit.at < TTL) {
-    res.json({ success: true, data: { ...(hit.data as object), cachedAt: new Date(hit.at) } });
-    return;
-  }
-  const { ids, wide } = await who(req);
+/** the cards, tabs, charts, people tables, call-back list and filter options; reads sad_t (buildBase) and makes sad_f */
+async function figures(tx: Tx, req: Request, q: Q, ids: string[] | null, wide: boolean) {
   const mine = (col: string) => (ids ? Prisma.sql`AND ${Prisma.raw(col)} = ANY(${ids})` : Prisma.empty);
   const inRange = (col: string) =>
     Prisma.sql`${q.from ? Prisma.sql`AND ${istDate(col)} >= ${q.from}::date` : Prisma.empty} ${q.to ? Prisma.sql`AND ${istDate(col)} <= ${q.to}::date` : Prisma.empty}`;
   const realChange = Prisma.sql`e."prevStatus" IS DISTINCT FROM e.status ${inRange('e."occurredAt"')} ${mine('e."calledById"')}`;
 
-  const out = await prisma.$transaction(
-    async (tx) => {
-      await buildBase(tx, req, ids);
-      const W = await filtersSql(tx, q, ids);
-      const WALL = await filtersSql(tx, q, ids, true);
+  const out = await (async () => {
+      const W = filtersSql(req, q, ids);
+      const WALL = filtersSql(req, q, ids, true);
       await tx.$executeRaw`CREATE TEMP TABLE sad_f ON COMMIT DROP AS SELECT t.* FROM sad_t t WHERE ${W}`;
-      const clientScope = ids
-        ? Prisma.sql`AND (EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a."userId" = ANY(${ids}) AND a."endedAt" IS NULL)
-                          OR c.id IN (SELECT client_id FROM sad_t))`
-        : Prisma.empty;
-
-      // cards + clients in one round trip
+      // the cards
       const [cards = {}] = await tx.$queryRaw<Record<string, unknown>[]>`
         SELECT count(*) total, count(*) FILTER (WHERE ${ACT}) with_act, count(DISTINCT t.client_id) clients_spoc,
           sum(t.n_com) comments, sum(t.t_open) t_open, sum(t.t_inprog) t_inprog, sum(t.t_closed) t_closed,
@@ -273,13 +291,12 @@ export const spocActivityDashboard = async (req: Request, res: Response) => {
           count(*) FILTER (WHERE t.cgroup <> 'none') cs_set,
           count(*) FILTER (WHERE t.cgroup = 'positive') cs_positive, count(*) FILTER (WHERE t.cgroup = 'followup') cs_followup,
           count(*) FILTER (WHERE t.cgroup = 'unreached') cs_unreached, count(*) FILTER (WHERE t.cgroup = 'negative') cs_negative,
-          count(*) FILTER (WHERE t.cgroup = 'other') cs_other,
-          (SELECT count(*) FROM "Client" c WHERE c."tenantId" = ${req.user.tenantId} AND c."deletedAt" IS NULL ${clientScope}) cl_total,
-          (SELECT count(DISTINCT client_id) FROM sad_t) cl_with
+          count(*) FILTER (WHERE t.cgroup = 'other') cs_other
         FROM sad_f t`;
 
       // every small grouped list in one round trip: k = which list
-      const groups = await tx.$queryRaw<{ k: string; a: string | null; b: string | null; c: string | null; n: bigint; at: Date | null }[]>`
+      const groups = await tx.$queryRaw<Group[]>`
+        WITH busy AS MATERIALIZED (SELECT t.id FROM sad_f t WHERE ${ACT}) -- the few thousand SPOCs that have entries at all
         SELECT 'line' k, t.sl a, NULL b, NULL c, count(*) n, NULL::timestamp at FROM sad_t t WHERE ${WALL} GROUP BY 2
         UNION ALL SELECT 'month', to_char(${istDate("t.last_activity")}, 'YYYY-MM'), NULL, NULL, count(*), NULL FROM sad_f t
           WHERE t.last_activity >= date_trunc('month', now()) - interval '11 months' GROUP BY 2
@@ -293,46 +310,43 @@ export const spocActivityDashboard = async (req: Request, res: Response) => {
           FROM "SpocCallEvent" e JOIN sad_f t ON t.id = e."spocId" WHERE ${realChange} GROUP BY 4
         UNION ALL SELECT 'act', x.uid, x.kind, NULL, sum(x.n), max(x.at) FROM (
             SELECT 'c' kind, x."authorId" uid, count(*) n, max(x."createdAt") at FROM "ClientNote" x
-              WHERE x."spocId" IN (SELECT id FROM sad_f) ${inRange('x."createdAt"')} ${mine('x."authorId"')} GROUP BY 1, 2
+              WHERE x."spocId" IN (SELECT id FROM busy) ${inRange('x."createdAt"')} ${mine('x."authorId"')} GROUP BY 1, 2
             UNION ALL SELECT 't', x."createdById", count(*), max(x."createdAt") FROM "WorkTask" x
-              WHERE x."spocId" IN (SELECT id FROM sad_f) AND x.kind <> 'MEETING' ${inRange('x."createdAt"')} ${mine('x."createdById"')} GROUP BY 1, 2
+              WHERE x."spocId" IN (SELECT id FROM busy) AND x.kind <> 'MEETING' ${inRange('x."createdAt"')} ${mine('x."createdById"')} GROUP BY 1, 2
             UNION ALL SELECT 'e', x."actorId", count(*), max(x."createdAt") FROM "ClientActivity" x
-              WHERE x."spocId" IN (SELECT id FROM sad_f) AND x.type = 'INTERACTION_LOGGED' AND x.meta->>'kind' = 'email_mark'
+              WHERE x."spocId" IN (SELECT id FROM busy) AND x.type = 'INTERACTION_LOGGED' AND x.meta->>'kind' = 'email_mark'
               AND x."actorId" IS NOT NULL ${inRange('x."createdAt"')} ${mine('x."actorId"')} GROUP BY 1, 2
             UNION ALL SELECT 'k', e."calledById", count(*), max(e."occurredAt") FROM "SpocCallEvent" e
-              WHERE e."spocId" IN (SELECT id FROM sad_f) AND ${realChange} GROUP BY 1, 2
+              WHERE e."spocId" IN (SELECT id FROM busy) AND ${realChange} GROUP BY 1, 2
           ) x GROUP BY 2, 3
         UNION ALL SELECT 'mailspocs', x."actorId", NULL, NULL, count(DISTINCT x."spocId"), NULL FROM "ClientActivity" x
-          WHERE x."spocId" IN (SELECT id FROM sad_f) AND x.type = 'INTERACTION_LOGGED' AND x.meta->>'kind' = 'email_mark'
+          WHERE x."spocId" IN (SELECT id FROM busy) AND x.type = 'INTERACTION_LOGGED' AND x.meta->>'kind' = 'email_mark'
           AND x."actorId" IS NOT NULL ${inRange('x."createdAt"')} ${mine('x."actorId"')} GROUP BY 2
-        UNION ALL (SELECT 'desig', t.designation, NULL, NULL, count(*), NULL FROM sad_t t WHERE t.designation <> '' GROUP BY 2 ORDER BY 5 DESC LIMIT 2000)
+        UNION ALL SELECT 'cb', t.cs, NULL, NULL, count(*), NULL FROM sad_t t WHERE t.cs = ANY(${CALLBACK})
+          ${wide ? Prisma.sql`AND t.handler_id = ${req.user.id}` : Prisma.empty} ${q.sl ? Prisma.sql`AND t.sl = ${q.sl}` : Prisma.empty} GROUP BY 2`;
+      // what the filters offer: the whole view whatever is picked, so once per person is enough
+      let options = OPTIONS.get(req.user.id);
+      if (!options || Date.now() - options.at > TTL) {
+        options = { at: Date.now(), rows: await tx.$queryRaw<Group[]>`
+        (SELECT 'desig' k, t.designation a, NULL b, NULL c, count(*) n, NULL::timestamp at FROM sad_t t WHERE t.designation <> '' GROUP BY 2 ORDER BY 5 DESC LIMIT 2000)
         UNION ALL SELECT 'state', t.state, NULL, NULL, count(*), NULL FROM sad_t t WHERE t.state <> '' GROUP BY 2
         UNION ALL SELECT 'ss', t.ss_id, t.ss, NULL, count(*), NULL FROM sad_t t WHERE t.ss_id IS NOT NULL GROUP BY 2, 3
         UNION ALL SELECT 'role', t.role_id, t.role, NULL, count(*), NULL FROM sad_t t WHERE t.role_id IS NOT NULL GROUP BY 2, 3
         UNION ALL SELECT 'ccat', t.ccat_id, t.ccat, NULL, count(*), NULL FROM sad_t t WHERE t.ccat_id IS NOT NULL GROUP BY 2, 3
         UNION ALL SELECT 'by', t.handler_id, t.added_by, NULL, count(*), NULL FROM sad_t t GROUP BY 2, 3
-        UNION ALL SELECT 'asales', a, NULL, NULL, count(*), NULL FROM sad_t t CROSS JOIN LATERAL unnest(t.sales_ids) a GROUP BY 2
-        UNION ALL SELECT 'cb', t.cs, NULL, NULL, count(*), NULL FROM sad_t t WHERE t.cs = ANY(${CALLBACK})
-          ${wide ? Prisma.sql`AND t.handler_id = ${req.user.id}` : Prisma.empty} ${q.sl ? Prisma.sql`AND t.sl = ${q.sl}` : Prisma.empty} GROUP BY 2`;
+        UNION ALL SELECT 'asales', a, NULL, NULL, count(*), NULL FROM sad_t t CROSS JOIN LATERAL unnest(t.sales_ids) a GROUP BY 2` };
+        keep(OPTIONS, req.user.id, options, 300);
+      }
 
-      // 🔔 call back (own SPOCs; wide viewers: the ones they added) + the page of rows, one round trip
-      const total = n(cards.total);
-      const pages = Math.max(1, Math.ceil(total / PAGE));
-      const page = Math.min(q.page, pages);
-      const dir = Prisma.raw(q.dir === "asc" ? "ASC NULLS FIRST" : "DESC NULLS LAST");
-      const rowsAll = await tx.$queryRaw<Record<string, unknown>[]>`
-        (SELECT 'cb' k, t.* FROM sad_t t WHERE t.cs = ANY(${CALLBACK})
+      // 🔔 call back (own SPOCs; wide viewers: the ones they added)
+      const callback = await tx.$queryRaw<Row[]>`
+        SELECT t.* FROM sad_t t WHERE t.cs = ANY(${CALLBACK})
           ${wide ? Prisma.sql`AND t.handler_id = ${req.user.id}` : Prisma.empty} ${q.sl ? Prisma.sql`AND t.sl = ${q.sl}` : Prisma.empty}
-          ORDER BY t.last_activity ASC NULLS FIRST, t.id LIMIT 300)
-        UNION ALL
-        (SELECT 'row' k, t.* FROM sad_f t ORDER BY ${SORTS[q.sort]} ${dir}, t.id DESC LIMIT ${PAGE} OFFSET ${(page - 1) * PAGE})`;
-      return { cards, groups, rowsAll, total, page, pages };
-    },
-    { timeout: 120_000, maxWait: 20_000 },
-  );
+          ORDER BY t.last_activity ASC NULLS FIRST, t.id LIMIT 300`;
+      return { cards, groups: [...groups, ...options.rows], callback };
+  })();
 
   const G = (k: string) => out.groups.filter((g) => g.k === k);
-  const strip = ({ k: _k, dev_ids: _d, sales_ids: _s, ...r }: Record<string, unknown>) => r;
   const userIds = [
     ...G("emp").map((g) => g.a!), ...G("chg").flatMap((g) => [g.a!, g.b!]), ...G("act").map((g) => g.a!),
     ...G("asales").map((g) => g.a!),
@@ -361,11 +375,10 @@ export const spocActivityDashboard = async (req: Request, res: Response) => {
   for (const g of G("emp")) emp.set(g.a!, { ...(emp.get(g.a!) ?? {}), [g.b || "__none"]: n(g.n) });
   const opt = (k: string) => G(k).map((g) => ({ id: g.a!, label: g.b ?? "" })).sort((a, b) => a.label.localeCompare(b.label));
 
-  const data = {
+  return {
     wide,
     isAdmin: req.user.isSuperAdmin,
-    cards: Object.fromEntries(Object.entries(out.cards).filter(([k]) => !k.startsWith("cl_")).map(([k, v]) => [k, n(v)])),
-    clients: { total: n(out.cards.cl_total), withSpocs: n(out.cards.cl_with) },
+    cards: Object.fromEntries(Object.entries(out.cards).map(([k, v]) => [k, n(v)])),
     lines: G("line").map((g) => ({ sl: g.a ?? "—", n: n(g.n) })),
     months: G("month").map((g) => ({ m: g.a!, n: n(g.n) })).sort((a, b) => a.m.localeCompare(b.m)),
     callStatus: G("cs").map((g) => ({ cs: g.a ?? "", n: n(g.n) })).sort((a, b) => b.n - a.n),
@@ -385,7 +398,7 @@ export const spocActivityDashboard = async (req: Request, res: Response) => {
     emp: [...emp].map(([id, cs]) => ({ id, name: who2(id), cs })).sort((a, b) => a.name.localeCompare(b.name)),
     callback: {
       counts: Object.fromEntries(G("cb").map((g) => [g.a!, n(g.n)])),
-      rows: out.rowsAll.filter((r) => r.k === "cb").map(strip),
+      rows: out.callback.map((r) => clean(req, r)),
     },
     options: {
       addedBy: opt("by"),
@@ -396,46 +409,121 @@ export const spocActivityDashboard = async (req: Request, res: Response) => {
       designation: G("desig").map((g) => g.a!).sort((a, b) => a.localeCompare(b)),
       state: G("state").map((g) => g.a!).sort((a, b) => a.localeCompare(b)),
     },
-    rows: out.rowsAll.filter((r) => r.k === "row").map(strip),
-    total: out.total,
-    page: out.page,
-    pages: out.pages,
-    pageSize: PAGE,
+    total: n(out.cards.total),
   };
-  if (CACHE.size > 300) CACHE.clear();
-  CACHE.set(key, { at: Date.now(), data });
-  res.json({ success: true, data: { ...data, cachedAt: null } });
+}
+
+// ── GET /spoc-activity
+export const spocActivityDashboard = async (req: Request, res: Response) => {
+  const { sort, dir, page: asked, ...filters } = req.validatedQuery as Q;
+  const q = req.validatedQuery as Q;
+  const key = `${req.user.id}|${JSON.stringify(filters)}`;
+  if (req.query.nocache) {
+    for (const m of [FIGURES, ROWS, CLIENTS] as Map<string, unknown>[]) for (const k of m.keys()) if (k.startsWith(`${req.user.id}|`)) m.delete(k);
+    OPTIONS.delete(req.user.id);
+  }
+  const young = <T extends { at: number }>(x: T | undefined) => (x && Date.now() - x.at < TTL ? x : undefined);
+  let fig = young(FIGURES.get(key));
+  const cached = !!fig;
+  const pagesOf = (total: number) => Math.max(1, Math.ceil(total / PAGE));
+  const blockKey = (page: number) => `${key}|${sort}|${dir}|${Math.floor(((page - 1) * PAGE) / BLOCK)}`;
+  const pageFor = (total: number) => Math.min(asked, pagesOf(total));
+  let block = fig && young(ROWS.get(blockKey(pageFor(fig.data.total))));
+  let clients = fig && young(CLIENTS.get(clientsKey(req, q)));
+
+  if (!fig || !block || !clients) {
+    const { ids, wide } = await who(req);
+    const needRows = !block;
+    [clients] = await Promise.all([
+      clients ?? clientCounts(req, q, ids),
+      !fig || needRows
+        ? prisma.$transaction(
+            async (tx) => {
+              await buildBase(tx, req, ids);
+              if (!fig) {
+                fig = { at: Date.now(), data: await figures(tx, req, q, ids, wide) };
+                keep(FIGURES, key, fig, 300);
+              }
+              const page = pageFor(fig.data.total);
+              const from = Math.floor(((page - 1) * PAGE) / BLOCK) * BLOCK;
+              const rows = await tx.$queryRaw<Row[]>`
+                SELECT t.* FROM sad_t t WHERE ${filtersSql(req, q, ids)}
+                ORDER BY ${SORTS[sort]} ${Prisma.raw(dir === "asc" ? "ASC NULLS FIRST" : "DESC NULLS LAST")}, t.id DESC LIMIT ${BLOCK} OFFSET ${from}`;
+              block = { at: Date.now(), rows: rows.map((r) => clean(req, r)) };
+              keep(ROWS, blockKey(page), block, 200);
+            },
+            { timeout: 120_000, maxWait: 20_000 },
+          )
+        : null,
+    ]);
+  }
+  const { total } = fig!.data;
+  const page = pageFor(total);
+  const at = ((page - 1) * PAGE) % BLOCK;
+  res.json({
+    success: true,
+    data: {
+      ...fig!.data,
+      clients: { total: clients!.total, withSpocs: clients!.withSpocs },
+      rows: block!.rows.slice(at, at + PAGE),
+      page,
+      pages: pagesOf(total),
+      pageSize: PAGE,
+      cachedAt: cached ? new Date(fig!.at) : null,
+    },
+  });
 };
 
-// ── GET /spoc-activity/clients — CASPA ?clients=1
+/** the "Total clients" card: only the category and the service line move it (CASPA $clients_assigned / $clients_with) */
+const CLIENTS = new Map<string, { at: number; total: number; withSpocs: number }>();
+const clientsKey = (req: Request, q: Q) => `${req.user.id}|${q.ccat ?? ""}|${q.sl ?? ""}`;
+async function clientCounts(req: Request, q: Q, ids: string[] | null) {
+  const [r] = await prisma.$queryRaw<{ total: number; w: number }[]>`
+    SELECT count(*)::int total, (count(*) FILTER (WHERE ${withSpocSql(req, q, ids)}))::int w
+    FROM "Client" c LEFT JOIN "ClientRegistration" co ON co."clientId" = c.id WHERE ${clientsSql(req, q, ids)}`;
+  const v = { at: Date.now(), total: r?.total ?? 0, withSpocs: r?.w ?? 0 };
+  keep(CLIENTS, clientsKey(req, q), v, 300);
+  return v;
+}
+
+// ── GET /spoc-activity/clients — CASPA ?clients=1, searched and paged here (the book is past 90,000 clients)
+export const spocActivityClientsQuery = spocActivityQuery.pick({ ccat: true, sl: true, q: true }).extend({
+  mode: z.enum(["all", "with", "without"]).default("all"),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+});
 export const spocActivityClients = async (req: Request, res: Response) => {
-  const q = req.validatedQuery as Q;
+  const v = req.validatedQuery as z.infer<typeof spocActivityClientsQuery>;
+  const q = v as unknown as Q;
   const { ids } = await who(req);
-  const rows = await prisma.$transaction(
-    async (tx) => {
-      await buildBase(tx, req, ids);
-      const clientScope = ids
-        ? Prisma.sql`AND (EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = c.id AND a."userId" = ANY(${ids}) AND a."endedAt" IS NULL)
-                          OR c.id IN (SELECT client_id FROM sad_t))`
-        : Prisma.empty;
-      const ccat = q.ccat
-        ? q.ccat === "__none" ? Prisma.sql`AND co."categoryId" IS NULL` : Prisma.sql`AND co."categoryId" = ${q.ccat}`
-        : Prisma.empty;
-      return tx.$queryRaw<Record<string, unknown>[]>`
-        WITH x AS (SELECT client_id, added_by, count(*) n, count(*) OVER (PARTITION BY client_id) k FROM sad_t GROUP BY 1, 2),
-        y AS (
-          SELECT client_id, sum(n)::int spocs,
-            string_agg(added_by || CASE WHEN k > 1 THEN ' (' || n || ')' ELSE '' END, ', ' ORDER BY added_by) sales
-          FROM x GROUP BY 1)
-        SELECT c.id, c.name, coalesce(cat.label, '') cat, coalesce(ind.label, '') ind, coalesce(y.spocs, 0) spocs, y.sales
-        FROM "Client" c LEFT JOIN y ON y.client_id = c.id LEFT JOIN "ClientRegistration" co ON co."clientId" = c.id
-        LEFT JOIN "Lookup" cat ON cat.id = co."categoryId" LEFT JOIN "Lookup" ind ON ind.id = co."industryId"
-        WHERE c."tenantId" = ${req.user.tenantId} AND c."deletedAt" IS NULL ${clientScope} ${ccat}
-        ORDER BY c.name LIMIT 5000`;
-    },
-    { timeout: 120_000, maxWait: 20_000 },
-  );
-  res.json({ success: true, data: { items: rows, capped: rows.length >= 5000 } });
+  const like = `%${v.q ?? ""}%`;
+  const has = withSpocSql(req, q, ids);
+  const where = Prisma.sql`${clientsSql(req, q, ids)}
+    ${v.mode === "with" ? Prisma.sql`AND ${has}` : v.mode === "without" ? Prisma.sql`AND NOT ${has}` : Prisma.empty}
+    ${v.q
+      ? Prisma.sql`AND (c.name ILIKE ${like} OR cat.label ILIKE ${like} OR ind.label ILIKE ${like}
+          OR EXISTS (SELECT 1 FROM "ClientSpoc" s JOIN "User" h ON h.id = s."handlerId"
+            WHERE s."clientId" = c.id AND ${spocSql(req, ids, q.sl)} AND concat_ws(' ', h."firstName", h."lastName") ILIKE ${like}))`
+      : Prisma.empty}`;
+  const from = Prisma.sql`"Client" c LEFT JOIN "ClientRegistration" co ON co."clientId" = c.id
+    LEFT JOIN "Lookup" cat ON cat.id = co."categoryId" LEFT JOIN "Lookup" ind ON ind.id = co."industryId"`;
+  const [items, [count]] = await Promise.all([
+    prisma.$queryRaw<Row[]>`
+      WITH cl AS (
+        SELECT c.id, c.name, coalesce(cat.label, '') cat, coalesce(ind.label, '') ind FROM ${from} WHERE ${where}
+        ORDER BY c.name, c.id LIMIT ${v.limit} OFFSET ${(v.page - 1) * v.limit})
+      SELECT cl.*, coalesce(y.spocs, 0)::int spocs, y.sales
+      FROM cl LEFT JOIN LATERAL (
+        SELECT sum(x.n) spocs, string_agg(x.by || CASE WHEN x.k > 1 THEN ' (' || x.n || ')' ELSE '' END, ', ' ORDER BY x.by) sales
+        FROM (
+          SELECT concat_ws(' ', h."firstName", nullif(h."lastName", '')) AS by, count(*) n, count(*) OVER () k
+          FROM "ClientSpoc" s JOIN "User" h ON h.id = s."handlerId"
+          WHERE s."clientId" = cl.id AND ${spocSql(req, ids, q.sl)} GROUP BY h.id, h."firstName", h."lastName") x
+      ) y ON true
+      ORDER BY cl.name, cl.id`,
+    prisma.$queryRaw<{ n: number }[]>`SELECT count(*)::int n FROM ${from} WHERE ${where}`,
+  ]);
+  res.json({ success: true, data: { items, total: count?.n ?? 0 } });
 };
 
 const CS_LABEL: Record<string, string> = {
@@ -460,7 +548,7 @@ export const spocActivityExport = async (req: Request, res: Response) => {
   const rows = await prisma.$transaction(
     async (tx) => {
       await buildBase(tx, req, ids);
-      const W = await filtersSql(tx, q, ids);
+      const W = filtersSql(req, q, ids);
       const dir = Prisma.raw(q.dir === "asc" ? "ASC NULLS FIRST" : "DESC NULLS LAST");
       return tx.$queryRaw<Record<string, unknown>[]>`SELECT t.* FROM sad_t t WHERE ${W} ORDER BY ${SORTS[q.sort]} ${dir}, t.id DESC`;
     },
