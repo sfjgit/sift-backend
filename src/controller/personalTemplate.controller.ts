@@ -8,8 +8,8 @@
 //                   (CASPA: segment tab, SPOC By, Assigned CSR; ?nofilter=1 = none), newest first
 //   delete          the ticked ones (yours only, unless admin)
 //   clear           every one of yours (CASPA act=clear)
-//   backup          admins: every saved template as JSON (CASPA backup_download)
-//   purge           admins: copy every template last saved before a day to the backup table, then delete them
+//   backup          super admins: every saved template as JSON (CASPA backup_download)
+//   purge           super admins: copy every template last saved before a day to the backup table, then delete them
 //                   (CASPA purge_old: nothing is deleted if the copy is short)
 // "Assigned" = this template's text already went into a campaign for this SPOC: a First Contact recipient
 // whose subject equals the template's first subject (CASPA matches tbl_campaign_log.fm_sub). Rewritten
@@ -42,10 +42,10 @@ export const personalTemplatePurgeBody = z.object({
   before: z.string().regex(DAY),
 });
 
-/** CASPA b2ispoc_spocIsUnrestrictedUser: sees and deletes every saved template */
+/** sees every saved template of the SPOCs in scope; deleting someone else's is isAdmin's */
 const isWide = (req: Request) => req.user.isSuperAdmin || !!req.permissions?.["outreach.read"];
-/** backup / purge — CASPA: admins only */
-const isAdmin = (req: Request) => req.user.isSuperAdmin || !!req.permissions?.["outreach.manage"];
+/** backup / purge / deleting other people's — super admins only (user, 30 Dec 2026; CASPA: admins only) */
+const isAdmin = (req: Request) => req.user.isSuperAdmin;
 const mine = (req: Request): Prisma.PersonalTemplateWhereInput => (isWide(req) ? {} : { createdById: req.user.id });
 
 const istDay = (d: string) => new Date(`${d}T00:00:00+05:30`);
@@ -176,11 +176,11 @@ export const getPersonalTemplate = async (req: Request, res: Response) => {
   });
 };
 
-// ── POST /campaigns/saved-templates/delete  { ids }
+// ── POST /campaigns/saved-templates/delete  { ids } — my own; a super admin: anyone's
 export const deletePersonalTemplates = async (req: Request, res: Response) => {
   const { ids } = req.validatedBody as z.infer<typeof personalTemplateIdsBody>;
   const r = await prisma.personalTemplate.deleteMany({
-    where: { id: { in: ids }, ...mine(req), spoc: await spocScopeWhere(req.user, req.scope!) },
+    where: { id: { in: ids }, ...(!isAdmin(req) && { createdById: req.user.id }), spoc: await spocScopeWhere(req.user, req.scope!) },
   });
   res.json({ success: true, data: { deleted: r.count } });
 };
@@ -191,9 +191,9 @@ export const clearPersonalTemplates = async (req: Request, res: Response) => {
   res.json({ success: true, data: { deleted: r.count } });
 };
 
-// ── GET /campaigns/saved-templates/backup — admins: every saved template, as JSON
+// ── GET /campaigns/saved-templates/backup — super admins: every saved template, as JSON
 export const backupPersonalTemplates = async (req: Request, res: Response) => {
-  if (!isAdmin(req)) throw ApiError(403, "Only admins can back up saved templates", "ADMINS_ONLY");
+  if (!isAdmin(req)) throw ApiError(403, "Only super admins can back up saved templates", "ADMINS_ONLY");
   const rows = await prisma.personalTemplate.findMany({
     orderBy: { createdAt: "asc" },
     include: {
@@ -205,9 +205,9 @@ export const backupPersonalTemplates = async (req: Request, res: Response) => {
   res.json({ success: true, data: { exportedAt: new Date(), count: rows.length, rows } });
 };
 
-// ── POST /campaigns/saved-templates/purge { before } — admins: back up, then delete the old ones
+// ── POST /campaigns/saved-templates/purge { before } — super admins: back up, then delete the old ones
 export const purgePersonalTemplates = async (req: Request, res: Response) => {
-  if (!isAdmin(req)) throw ApiError(403, "Only admins can delete old templates", "ADMINS_ONLY");
+  if (!isAdmin(req)) throw ApiError(403, "Only super admins can delete old templates", "ADMINS_ONLY");
   const { before } = req.validatedBody as z.infer<typeof personalTemplatePurgeBody>;
   const where: Prisma.PersonalTemplateWhereInput = { updatedAt: { lt: istDay(before) } };
   const result = await prisma.$transaction(

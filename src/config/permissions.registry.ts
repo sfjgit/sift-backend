@@ -121,7 +121,7 @@ export const MODULES = {
       delete: { label: "Deactivate", scoped: true, requires: ["spocs.read"] },
       assign: { label: "Assign / reassign", scoped: true, requires: ["spocs.read"] },
       approve: { label: "Approve for outreach", scoped: true, requires: ["spocs.read"] },
-      export: { label: "Export", scoped: true, requires: ["spocs.read"], reserved: true },
+      export: { label: "Export", scoped: true, requires: ["spocs.read"] },
       view_contact: { label: "See email / phone", scoped: false, requires: ["spocs.read"] },
     },
   },
