@@ -9,7 +9,7 @@ import { waMessages, waSummary, waSummaryQuery } from "@/controller/spocWhatsApp
 import { senderReport, senderReportList, senderReportListQuery, senderReportQuery } from "@/controller/senderReport.controller";
 import { waCounts, waCountsQuery, waList, waListQuery } from "@/controller/waStatus.controller";
 import { waReport, waReportQuery } from "@/controller/waReport.controller";
-import { channelList, channelListQuery, linkedinList, linkedinListQuery, mailStatus, mailStatusClients, mailStatusClientsQuery, mailStatusQuery } from "@/controller/mailStatus.controller";
+import { channelList, channelListQuery, linkedinList, linkedinListQuery, mailStatus, mailStatusClients, mailStatusClientsQuery, mailStatusLast, mailStatusLastBody, mailStatusQuery } from "@/controller/mailStatus.controller";
 import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
@@ -100,6 +100,7 @@ router.get("/wa-summary", read, validate.query(waSummaryQuery), waSummary);
 // CASPA campaign screen: Mail Status (contact stages) + Coverage (done / not done clients)
 router.get("/mail-status", read, validate.query(mailStatusQuery), mailStatus);
 router.get("/mail-status/clients", read, validate.query(mailStatusClientsQuery), mailStatusClients);
+router.post("/mail-status/last", read, validate.body(mailStatusLastBody), mailStatusLast);
 router.get("/channels", read, validate.query(channelListQuery), channelList);
 // G1 WhatsApp Status (CASPA wa_camp_counts / wa_camp_list)
 router.get("/wa-camp/counts", read, waGate("status"), validate.query(waCountsQuery), waCounts);

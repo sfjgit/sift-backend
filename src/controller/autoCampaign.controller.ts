@@ -324,7 +324,7 @@ async function generatedOn(tenantId: string, day: string) {
         },
       },
     }),
-    prisma.personalTemplate.findMany({ where: { spocId: { in: spocIds }, category: "CSR" }, select: { spocId: true, firstSubject: true, flags: true } }),
+    prisma.personalTemplate.findMany({ where: { spocId: { in: spocIds }, category: "CSR" }, select: { id: true, spocId: true, firstSubject: true, flags: true } }),
     prisma.campaignRecipient.findMany({
       where: { spocId: { in: spocIds }, stage: "FRESH", createdAt: { gte: dayStart(day) }, campaign: { channel: "EMAIL" } },
       select: { spocId: true, campaign: { select: { id: true, name: true } } },
@@ -350,6 +350,8 @@ async function generatedOn(tenantId: string, day: string) {
         spocBy: s?.addedBy ? fullName(s.addedBy) : null,
         subject: tp.get(j.spocId)?.firstSubject ?? null,
         flags: tp.get(j.spocId)?.flags ?? [],
+        templateId: tp.get(j.spocId)?.id ?? null,
+        model: j.model,
         writtenAt: j.finishedAt,
         costUsd: Number(j.costUsd),
         campaign: as.get(j.spocId) ?? null,
@@ -471,6 +473,71 @@ export const dailyReport = async (req: Request, res: Response) => {
         .map((r) => ({ ...r, sales: names.get(r.salesId) ?? "No sales person", costUsd: Math.round(r.costUsd * 1000) / 1000 }))
         .sort((a, b) => b.day.localeCompare(a.day) || a.sales.localeCompare(b.sales)),
     },
+  });
+};
+
+/** the SPOCs behind one number of the daily report (CASPA acRepDetail: click any value) */
+export const reportDetailQuery = z.object({
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  salesId: z.union([z.string().uuid(), z.literal("-")]),
+  kind: z.enum(["picked", "written", "skipped", "failed", "waiting", "assigned"]),
+});
+export const dailyReportDetail = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as z.infer<typeof reportDetailQuery>;
+  const tenantId = req.user.tenantId;
+  const created = { gte: dayStart(q.day), lt: dayStart(addDays(q.day, 1)) };
+  type Line = { spocId: string; status: string; note: string | null; campaign: { id: string; name: string } | null };
+  let lines: Line[];
+  if (q.kind === "assigned") {
+    const camps = await prisma.campaign.findMany({
+      where: { tenantId, createdAt: created, audience: { path: ["source"], equals: CAMPAIGN_SOURCE } },
+      select: { id: true, name: true, recipients: { where: { stage: "FRESH" }, select: { spocId: true } } },
+    });
+    lines = camps.flatMap((c) => c.recipients.map((r) => ({ spocId: r.spocId, status: "assigned", note: null, campaign: { id: c.id, name: c.name } })));
+  } else {
+    const status = { picked: undefined, written: ["done"], skipped: ["skipped"], failed: ["failed"], waiting: ["queued", "running", "paused"] }[q.kind];
+    const jobs = await prisma.ptplJob.findMany({
+      where: { tenantId, source: SOURCE, createdAt: created, ...(status && { status: { in: status } }) },
+      select: { spocId: true, status: true, why: true },
+    });
+    lines = jobs.map((j) => ({ spocId: j.spocId, status: j.status, note: j.why, campaign: null }));
+  }
+  const ids = [...new Set(lines.map((l) => l.spocId))];
+  const [c, spocs, tpls] = await Promise.all([
+    config(tenantId),
+    prisma.clientSpoc.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true, firstName: true, lastName: true, designation: true, email: true,
+        client: {
+          select: {
+            id: true, name: true, company: { select: { category: { select: { label: true } } } },
+            assignments: { where: { endedAt: null, role: "SALES" }, select: { userId: true } },
+          },
+        },
+      },
+    }),
+    prisma.personalTemplate.findMany({ where: { spocId: { in: ids }, category: "CSR" }, select: { id: true, spocId: true, firstSubject: true } }),
+  ]);
+  const tp = new Map(tpls.map((t) => [t.spocId, t]));
+  // the same owner rule as the report itself, so the list always has as many rows as the number
+  const sp = new Map(spocs.map((s) => [s.id, s]));
+  const owner = (id: string) => {
+    const who = sp.get(id)?.client.assignments.map((a) => a.userId) ?? [];
+    return who.find((u) => c.salesUserIds.includes(u)) ?? who[0] ?? "-";
+  };
+  res.json({
+    success: true,
+    data: lines.filter((l) => owner(l.spocId) === q.salesId).map((l) => {
+      const s = sp.get(l.spocId);
+      const t = tp.get(l.spocId);
+      return {
+        ...l,
+        name: s ? fullName(s) : null, designation: s?.designation ?? null, email: s?.email ?? null,
+        clientId: s?.client.id ?? null, client: s?.client.name ?? null, category: s?.client.company?.category?.label ?? null,
+        templateId: t?.id ?? null, subject: t?.firstSubject ?? null,
+      };
+    }),
   });
 };
 

@@ -3,7 +3,7 @@
 //
 // H1 — CASPA's 📈 Post Campaign (view_spoc_csr_dashboard.php ppLoad / ppRender, data from campaign_pre_post_dashboard.php
 // ?ajax=data, plus ?api=pp_spocs and ?api=pp_wa): pre / post analysis of the e-mail campaigns in a date range.
-//   GET /campaigns/post-analysis?from=YYYY-MM-DD&to=YYYY-MM-DD[&campaign=<id>]
+//   GET /campaigns/post-analysis?from=YYYY-MM-DD&to=YYYY-MM-DD[&campaign=<id>][&businessUnitId=<id,id>]
 //   pre       who was targeted: campaigns, recipients (campaign × SPOC), unique SPOCs / clients, by business unit,
 //             state, CSR category, designation (top 12)
 //   post      what happened, each recipient once per outcome over the main mail and all follow-ups: sent, delivered,
@@ -28,6 +28,8 @@ export const postCampaignQuery = z.object({
   from: z.string().regex(DAY),
   to: z.string().regex(DAY),
   campaign: z.string().uuid().optional(),
+  /** CASPA analyses one customer type at a time: only the recipients whose client is in these business units */
+  businessUnitId: z.string().regex(/^[0-9a-f-]{36}(,[0-9a-f-]{36})*$/i).optional(),
 });
 const IST_MS = 330 * 60_000;
 const istDay = (d: Date) => new Date(d.getTime() + IST_MS).toISOString().slice(0, 10);
@@ -70,10 +72,13 @@ export const postCampaign = async (req: Request, res: Response) => {
   const fromD = new Date(`${q.from}T00:00:00Z`); // campaignDate is a plain date
   const toD = new Date(`${q.to}T00:00:00Z`);
 
+  const buIds = q.businessUnitId?.split(",");
+  const inBu: Prisma.CampaignRecipientWhereInput = buIds ? { spoc: { client: { businessUnitId: { in: buIds } } } } : {};
   const campWhere: Prisma.CampaignWhereInput = {
     tenantId,
     channel: "EMAIL",
     ...(!admin && { createdById: req.user.id }),
+    ...(buIds && { recipients: { some: inBu } }),
     OR: [{ campaignDate: { gte: fromD, lte: toD } }, { campaignDate: null, createdAt: { gte: from, lt: to } }],
   };
   const inRange = await prisma.campaign.findMany({
@@ -96,7 +101,7 @@ export const postCampaign = async (req: Request, res: Response) => {
   }
 
   const recs = await prisma.campaignRecipient.findMany({
-    where: { campaignId: { in: pick.map((c) => c.id) } },
+    where: { campaignId: { in: pick.map((c) => c.id) }, ...inBu },
     take: RECIP_CAP,
     select: {
       campaignId: true, spocId: true, clientId: true, stage: true, status: true,
@@ -168,7 +173,7 @@ export const postCampaign = async (req: Request, res: Response) => {
   const seenSpoc = new Set<string>();
   type C = {
     id: string; name: string; type: string; state: string; category: string; csrSpent: string; spocs: Set<string>;
-    camps: Set<string>; sent: number; open: number; click: number; rep: number; meet: number; last: Date | null; firstSpoc: string;
+    camps: Set<string>; sent: number; del: number; open: number; click: number; rep: number; meet: number; last: Date | null; firstSpoc: string;
   };
   const clients = new Map<string, C>();
   type S = {
@@ -228,7 +233,7 @@ export const postCampaign = async (req: Request, res: Response) => {
     if (!c) {
       c = {
         id: cl.id, name: cl.name, type, state, category: cat, csrSpent: fmtRs(cl.csr?.latestSpentRs), spocs: new Set(),
-        camps: new Set(), sent: 0, open: 0, click: 0, rep: 0, meet: meetByClient.get(cl.id)?.n ?? 0, last: null, firstSpoc: r.spocId,
+        camps: new Set(), sent: 0, del: 0, open: 0, click: 0, rep: 0, meet: meetByClient.get(cl.id)?.n ?? 0, last: null, firstSpoc: r.spocId,
       };
       clients.set(cl.id, c);
       bump(byType, type);
@@ -238,6 +243,7 @@ export const postCampaign = async (req: Request, res: Response) => {
     c.spocs.add(r.spocId);
     c.camps.add(r.campaignId);
     if (f.sent) c.sent++;
+    if (f.del) c.del++;
     if (f.open) c.open++;
     if (f.click) c.click++;
     if (f.rep) c.rep++;
@@ -366,7 +372,7 @@ export const postCampaign = async (req: Request, res: Response) => {
           const w = waClient.get(c.id);
           return {
             id: c.id, name: c.name, type: c.type, state: c.state, category: c.category, csrSpent: c.csrSpent,
-            spocsTargeted: c.spocs.size, campaigns: c.camps.size, sent: c.sent, open: c.open, click: c.click, rep: c.rep, meet: c.meet,
+            spocsTargeted: c.spocs.size, campaigns: c.camps.size, sent: c.sent, del: c.del, open: c.open, click: c.click, rep: c.rep, meet: c.meet,
             last: c.last ? istDay(c.last) : null, firstSpoc: c.firstSpoc,
             waSpocs: w?.spocs.size ?? 0, waSent: w?.sent ?? 0, waRep: w?.rep ?? 0,
           };

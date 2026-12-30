@@ -48,7 +48,7 @@ export const facetQuery = listSpocsQuery.extend({
   key: z
     .string()
     .trim()
-    .refine((k) => isSpocField(k) || isClientField(k) || k === "distance" || k === "desig" || /^tech:[A-Z_]+$/.test(k), "Unknown filter"),
+    .refine((k) => isSpocField(k) || isClientField(k) || k === "distance" || k === "desig" || k === "assignedTo" || /^tech:[A-Z_]+$/.test(k), "Unknown filter"),
 });
 
 const LIMIT = 300;
@@ -120,6 +120,19 @@ const buildFacet = async (req: Request, res: Response) => {
   } else if (isSpocField(key)) {
     const rows = await prisma.clientSpoc.groupBy({ by: [key], where, _count: { _all: true } });
     for (const r of rows) add((r as Record<string, unknown>)[key], r._count._all);
+  } else if (key === "assignedTo") {
+    // CASPA's "All Assigned CSR": the client's current Assigned Sales; a client's SPOCs count for each of them
+    const perClient = await prisma.clientSpoc.groupBy({ by: ["clientId"], where, _count: { _all: true } });
+    const n = new Map(perClient.map((r) => [r.clientId, r._count._all]));
+    const ids = [...n.keys()];
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const rows = await prisma.clientAssignment.findMany({
+        where: { endedAt: null, role: "SALES", clientId: { in: ids.slice(i, i + CHUNK) } },
+        select: { clientId: true, userId: true },
+        distinct: ["clientId", "userId"],
+      });
+      for (const r of rows) add(r.userId, n.get(r.clientId) ?? 0);
+    }
   } else if (key === "distance") {
     const rows = await prisma.clientSpoc.groupBy({ by: ["distanceKm"], where: { AND: [where, { distanceKm: { not: null } }] }, _count: { _all: true } });
     for (const r of rows) {
@@ -178,6 +191,16 @@ const buildFacet = async (req: Request, res: Response) => {
 
   // technographic entries carry CASPA's junk ("Not Found") — those are not choices
   if (techCode) for (const k of [...counts.keys()]) if (/^(not found|na|n\/a|none|nil|-)$/i.test(k)) counts.delete(k);
+  if (key === "handlerId" || key === "assignedTo") {
+    // people: the name goes with the count, since not every role may read the user list
+    const data = ranked(counts);
+    const users = await prisma.user.findMany({
+      where: { tenantId: req.user.tenantId, id: { in: data.map((d) => d.value) } },
+      select: { id: true, firstName: true, lastName: true },
+    });
+    const names = new Map(users.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(" ")]));
+    return res.json({ success: true, data: data.map((d) => ({ ...d, label: names.get(d.value) || "Former user" })) });
+  }
   res.json({ success: true, data: ranked(counts) });
 };
 

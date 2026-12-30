@@ -162,12 +162,15 @@ async function runChecks(req: Request, b: z.infer<typeof checkBody>) {
     prisma.clientSpoc.findMany({ where: { AND: [{ id: { in: ids } }, await scopeOf(req)] }, select: { id: true } }),
     historyOf(tenantId, ids),
     senderPool(tenantId, me, b.category, null),
-    b.mode === "personal"
-      ? prisma.personalTemplate.findMany({ where: { spocId: { in: ids }, category: b.category }, select: { spocId: true } })
-      : Promise.resolve([]),
+    // every mode: the list marks who already has saved mails (CASPA's Template column)
+    prisma.personalTemplate.findMany({
+      where: { spocId: { in: ids }, category: b.category },
+      select: { id: true, spocId: true },
+      orderBy: { updatedAt: "asc" },
+    }),
   ]);
   const scoped = new Set(inScope.map((s) => s.id));
-  const hasTpl = new Set(ptpl.map((p) => p.spocId));
+  const saved = new Map(ptpl.map((p) => [p.spocId, p.id])); // the newest set wins
   const bySpoc = new Map<string, Hist[]>();
   for (const h of hist) bySpoc.set(h.spocId, [...(bySpoc.get(h.spocId) ?? []), h]);
   // the sender domains each SPOC has had (any campaign) — for "all your domains already mailed it"
@@ -230,14 +233,14 @@ async function runChecks(req: Request, b: z.infer<typeof checkBody>) {
         continue;
       }
     }
-    if (b.mode === "personal" && !hasTpl.has(id)) {
+    if (b.mode === "personal" && !saved.has(id)) {
       add(id, "ptpl", `no saved personalised mails for ${b.category} (write them in Templates first)`, nm);
       continue;
     }
     ok.push(id);
   }
   const reasons = [...groups.values()].sort((a, c) => c.count - a.count);
-  return { ok, blocks, reasons, spocs: found, hist: bySpoc, pool, hol, boxDomain };
+  return { ok, blocks, saved, reasons, spocs: found, hist: bySpoc, pool, hol, boxDomain };
 }
 
 export const checkAssign = async (req: Request, res: Response) => {
@@ -246,7 +249,7 @@ export const checkAssign = async (req: Request, res: Response) => {
   const why = nonWorkingWhy(b.date, r.hol);
   res.json({
     success: true,
-    data: { ok: r.ok.length, blocks: r.blocks, reasons: r.reasons, dateBlocked: why ? `${b.date} is ${why}` : null },
+    data: { ok: r.ok.length, blocks: r.blocks, saved: Object.fromEntries(r.saved), reasons: r.reasons, dateBlocked: why ? `${b.date} is ${why}` : null },
   });
 };
 export const checkAssignBody = checkBody;

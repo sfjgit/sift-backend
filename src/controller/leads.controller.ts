@@ -17,6 +17,7 @@ import { spocScopeWhere } from "@/services/scope.service";
 import { spocListWhere } from "@/controller/spoc.controller";
 import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 import { ApiError } from "@/utils/httpError";
+import { CALL_STATUS_LABELS } from "@/controller/callPriority.controller";
 import { logClientActivity } from "@/services/clientActivity.service";
 
 const USER = { select: { id: true, firstName: true, lastName: true } } as const;
@@ -100,6 +101,14 @@ export const getLeads = async (req: Request, res: Response) => {
       callStatusAt: true,
       lastCallAt: true,
       handler: USER,
+      businessUnit: { select: { id: true, name: true } },
+      serviceLine: { select: { id: true, name: true } },
+      // CASPA: the team's latest comment under the journey
+      notesList: {
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: { content: true, createdAt: true, author: USER },
+      },
       client: {
         select: {
           id: true,
@@ -111,7 +120,7 @@ export const getLeads = async (req: Request, res: Response) => {
         where: { repliedAt: { not: null } },
         select: {
           repliedAt: true,
-          campaign: { select: { id: true, name: true, channel: true } },
+          campaign: { select: { id: true, name: true, channel: true, createdBy: USER } },
           events: {
             where: { type: "REPLIED" },
             orderBy: { at: "desc" },
@@ -197,6 +206,28 @@ export const getLeads = async (req: Request, res: Response) => {
       [last?.repliedAt, added[0]?.receivedAt, s.leadStageAt]
         .filter((d): d is Date => !!d)
         .sort((a, b) => +b - +a)[0] ?? null;
+    // CASPA "latest activity": the newest of reply, comeback added by hand, call, meeting, proposal
+    const acts: { what: string; at: Date | null }[] = [];
+    if (last)
+      acts.push({
+        what: last.campaign.channel === "WHATSAPP" ? "💬 WhatsApp reply" : "✉ Email reply",
+        at: last.repliedAt,
+      });
+    if (added[0])
+      acts.push({
+        what: added[0].source === "Call" ? "📞 Pre call received" : `📞 ${added[0].source} (added)`,
+        at: added[0].receivedAt,
+      });
+    if (s.callStatus)
+      acts.push({ what: `☎ Called · ${CALL_STATUS_LABELS[s.callStatus]}`, at: s.callStatusAt });
+    for (const t of s.tasks) {
+      const st = t.meeting?.meetingStatus?.trim();
+      const pr = t.meeting?.proposalStatus?.trim();
+      acts.push({ what: `📅 Meeting${st ? ` · ${st}` : " booked"}`, at: t.dueAt });
+      if (pr) acts.push({ what: `📝 Proposal · ${pr}`, at: t.dueAt });
+    }
+    acts.sort((a, b) => +(b.at ?? 0) - +(a.at ?? 0));
+    const note = s.notesList[0];
     return {
       spocId: s.id,
       name: `${s.firstName} ${s.lastName ?? ""}`.trim(),
@@ -204,6 +235,14 @@ export const getLeads = async (req: Request, res: Response) => {
       email: s.email,
       phone: s.phone,
       client: { id: s.client.id, name: s.client.name },
+      businessUnit: s.businessUnit,
+      serviceLine: s.serviceLine,
+      // CASPA "Created By": who made the campaign they replied to, or who added them by hand
+      createdBy: last ? who(last.campaign.createdBy) : added[0] ? who(added[0].createdBy) : null,
+      activity: deals ? { what: `🎉 Deal closed${deals > 1 ? ` (${deals})` : ""}`, at: null } : (acts[0] ?? null),
+      comment: note
+        ? { text: note.content.slice(0, 400), at: note.createdAt, by: who(note.author)?.name ?? null }
+        : null,
       owner: who(s.handler),
       assignedSales: s.client.assignments.map((a) => who(a.user)!),
       stage,
@@ -491,6 +530,8 @@ export const listManual = async (req: Request, res: Response) => {
           designation: true,
           email: true,
           phone: true,
+          businessUnit: { select: { id: true, name: true } },
+          serviceLine: { select: { id: true, name: true } },
         },
       },
       client: { select: { id: true, name: true } },
@@ -514,6 +555,8 @@ export const listManual = async (req: Request, res: Response) => {
         designation: r.spoc.designation,
         email: r.spoc.email,
         phone: r.spoc.phone,
+        businessUnit: r.spoc.businessUnit,
+        serviceLine: r.spoc.serviceLine,
       },
       client: r.client,
     })),
