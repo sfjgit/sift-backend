@@ -449,6 +449,7 @@ model ServiceLine {
   users       UserServiceLine[]
   clientSpocs ClientSpoc[]
   clients     ClientServiceLine[]
+  lineSales   ClientLineSales[]
 
   weeklyReviews WeeklyReview[]
 
@@ -561,6 +562,7 @@ model User {
   technologiesAdded ClientTechnology[] @relation("TechnologyAddedBy")
 
   clientAssignments       ClientAssignment[]     @relation("ClientAssignedTo")
+  lineSales               ClientLineSales[]
   clientAssignmentsGiven  ClientAssignment[]     @relation("ClientAssignedBy")
   runQuotas               RunQuota[]             @relation("RunQuotaUser")
   runQuotasCreated        RunQuota[]             @relation("RunQuotaCreatedBy")
@@ -790,6 +792,7 @@ model Client {
   // add-ons (21 Nov 2026 restructure): one table per topic, any client can have any
   // service lines = the lines of the client's active SPOCs, kept by a database trigger on ClientSpoc
   serviceLines        ClientServiceLine[]
+  lineSales           ClientLineSales[]
   company             ClientCompany?
   csr                 ClientCsr?
   govt                ClientGovt?
@@ -871,6 +874,24 @@ model ClientAssignment {
   @@index([clientId, endedAt])
   @@index([userId, endedAt])
   @@index([assignedById, endedAt])
+}
+
+/// CASPA tbl_csr.assign_kaas / assign_taas: a B2B client's Assigned Sales for ONE service line. Read by Call Priority
+/// only; it gives no access to the client and is not the general Assigned Sales (ClientAssignment role SALES).
+model ClientLineSales {
+  id            String      @id @default(uuid())
+  clientId      String
+  client        Client      @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serviceLineId String
+  serviceLine   ServiceLine @relation(fields: [serviceLineId], references: [id])
+  note          String?
+  createdAt     DateTime    @default(now())
+
+  @@unique([clientId, serviceLineId, userId])
+  @@index([userId, serviceLineId])
+  @@index([serviceLineId])
 }
 
 // every address of a client — HQ, branches, dev centres, plants
@@ -1067,6 +1088,7 @@ model ClientSpoc {
   callEvents       SpocCallEvent[]
   approvalStates   CampaignApprovalSpoc[]
   waApprovalStates WaCampaignApprovalSpoc[]
+  waPlanRows       WaDailyPlanContact[]
   /// When a person last worked this SPOC — CASPA's tbl_spoc_list.updated_at, which every edit, sales
   /// status change, comment and call bumped. `updatedAt` cannot stand in: backfills and system jobs
   /// touch it. Set by the SPOC edit, call log, connected mark, SPOC comment and lead stage change;
@@ -1802,11 +1824,11 @@ model Notification {
   referenceId   String
   referenceType NotificationReferenceType
 
-  isRead Boolean   @default(false)
-  readAt DateTime?
+  isRead   Boolean   @default(false)
+  readAt   DateTime?
   // must-read (25 Dec 2026): opens in a pop-up at login that can't be dismissed until the person
   // presses "Got it" on it; "mark all read" never clears it
-  priority Boolean @default(false)
+  priority Boolean   @default(false)
 
   createdAt DateTime @default(now())
 
@@ -2731,6 +2753,8 @@ model CampaignRecipient {
 
   /// the id the provider (SendGrid / WhatsApp) returns — the key its webhooks come back on
   providerMessageId String?
+  /// WhatsApp: the approved template copy (WaTemplateCopy.id) handed to the sender for this message; counted as used on dispatch
+  waCopyId          String?
 
   /// what was actually sent at this stage (CASPA tbl_campaign_log fm_/fu1_..fu5_ sub/body; WhatsApp text)
   subject      String?
@@ -2761,6 +2785,7 @@ model CampaignRecipient {
   @@index([campaignId, stage, status])
   @@index([providerMessageId])
   @@index([spocId])
+  @@index([waCopyId])
 }
 
 model MessageEvent {
@@ -3074,8 +3099,9 @@ model WaProgramme {
   status        String  @default("draft") // approved / draft / paused
   isCurrent     Boolean @default(false)
 
-  templates WaTemplate[]
-  campaigns Campaign[]
+  templates  WaTemplate[]
+  campaigns  Campaign[]
+  dailyPlans WaDailyPlan[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3340,6 +3366,8 @@ model WaCampaignApproval {
   source          String   @default("manual")
   /// source=email: the e-mail campaign it was made from (CASPA waem_bridge on approval submit)
   emailCampaignId String?
+  /// made by a 🔁 daily plan (WaDailyPlan.id)
+  planId          String?
   createdById     String
   scheduledAt     DateTime
   spocCount       Int      @default(0)
@@ -3363,6 +3391,54 @@ model WaCampaignApproval {
   @@index([l1UserId])
   @@index([l2UserId])
   @@index([emailCampaignId])
+  @@index([planId])
+}
+
+/// 🔁 CASPA "Repeat daily" (WA Create Campaign, 23 Dec 2026): instead of one campaign, every day the next `perDay`
+/// contacts of each list (business unit + service line) become a campaign for the normal 2-level approval, made 2 days
+/// ahead. Batches are made by services/waDailyPlan.service (when n8n polls /svc/campaigns/due, or somebody's approvals
+/// count is refreshed): `lastFor` is the last day a batch was made for, so a day is never made twice.
+model WaDailyPlan {
+  id          String      @id @default(uuid())
+  tenantId    String
+  createdById String
+  programmeId String
+  programme   WaProgramme @relation(fields: [programmeId], references: [id], onDelete: Cascade)
+
+  perDay       Int
+  fromDate     DateTime  @db.Date
+  toDate       DateTime? @db.Date
+  time         String // HH:MM, India time
+  skipGot      Boolean   @default(true) // leave out who already got the message, checked again for every batch
+  stopWhenDone Boolean   @default(true)
+  status       String    @default("active") // active | paused | done | stopped
+  note         String? // why it paused, or what went wrong with the last batch
+  lastFor      DateTime? @db.Date
+
+  contacts  WaDailyPlanContact[]
+  createdAt DateTime             @default(now())
+  updatedAt DateTime             @updatedAt
+
+  @@index([status, lastFor])
+  @@index([tenantId, createdById])
+}
+
+/// one contact of a daily plan: waiting (no campaignId, no leftOut), in a batch, or left out with the reason
+model WaDailyPlanContact {
+  id         String      @id @default(uuid())
+  planId     String
+  plan       WaDailyPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  spocId     String
+  spoc       ClientSpoc  @relation(fields: [spocId], references: [id], onDelete: Cascade)
+  line       String // "B2B|KAAS": the list the per-day number counts in
+  pos        Int
+  campaignId String?
+  day        DateTime?   @db.Date
+  leftOut    String?
+
+  @@unique([planId, spocId])
+  @@index([planId, line, pos])
+  @@index([spocId])
 }
 
 /// one ticked SPOC of a scheduled WhatsApp campaign: pending_approval1 | pending_approval2 | approved | rejected

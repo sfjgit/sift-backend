@@ -77,6 +77,7 @@ const TENANT_MODELS = new Set<string>([
   "UserAiKey",
   "PtplJob",
   "AutoCampaignConfig",
+  "WaDailyPlan",
 ]);
 
 // tenantId may be null = platform row every tenant reads (not writes)
@@ -95,6 +96,7 @@ const VIA_PARENT: Record<string, (t: string) => object> = {
   ImpersonationLog: (t) => ({ impersonator: { tenantId: t } }),
   ClientAssignment: byClient,
   ClientServiceLine: byClient,
+  ClientLineSales: byClient,
   ClientCsr: byClient,
   ClientGovt: byClient,
   ClientLocation: byClient,
@@ -117,6 +119,7 @@ const VIA_PARENT: Record<string, (t: string) => object> = {
   TicketAttachment: (t) => ({ ticket: { tenantId: t } }),
   TicketEvent: (t) => ({ ticket: { tenantId: t } }),
   HandoverItem: (t) => ({ handover: { tenantId: t } }),
+  WaDailyPlanContact: (t) => ({ plan: { tenantId: t } }),
 };
 
 const READ_OPS = new Set([

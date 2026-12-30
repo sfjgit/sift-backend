@@ -28,12 +28,13 @@ export const runWithChanges = <T>(ctx: Partial<ChangeCtx>, fn: () => T): T =>
 const SKIP = new Set([
   "ChangeLog", "RefreshToken", "AuthLogs", "ImpersonationLog", "AuditLog", "ClientActivity", "Notification",
   "StepRunEvent", "TicketAttachment", "TicketEvent", "AiAuditLog", "AiThread", "AiTurn", "AiAnswerMemory", "Tenant", "SystemAlert",
+  "WaDailyPlanContact", // a daily plan's working list: tens of thousands of rows, each only ticked off once
 ]);
 export const isTracked = (model: string | undefined) => !!model && !SKIP.has(model);
 
 const CATEGORY: Record<string, string> = {
   Client: "Clients", ClientSpoc: "SPOCs", ClientNote: "Comments", WorkTask: "Tasks & meetings", ClientDocument: "Documents",
-  ClientLocation: "Offices", ClientTechnology: "Technology", ClientAssignment: "Assignments", ClientSpocAssignment: "Assignments",
+  ClientLocation: "Offices", ClientTechnology: "Technology", ClientAssignment: "Assignments", ClientLineSales: "Assignments", ClientSpocAssignment: "Assignments",
   ClientKeyAccount: "Key accounts", ClientCompany: "Clients", ClientServiceLine: "Service lines", ClientCsr: "Clients",
   ClientGovt: "Clients", Person: "SPOCs", ClientCsrFinancial: "CSR figures",
   ClientCorporateFinancial: "Financials", ClientCsrProgram: "CSR programmes", ClientCsrProgramSector: "CSR programmes",

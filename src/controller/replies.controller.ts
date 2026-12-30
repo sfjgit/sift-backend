@@ -21,6 +21,7 @@ import { ApiError, notFound } from "@/utils/httpError";
 import { llm, LlmError, type LlmTool } from "@/services/ai/llm.service";
 import { logAi } from "@/services/ai/audit.service";
 import { budgetState } from "@/services/ai/cost.service";
+import { lockAllows, sendLock } from "@/services/sendLock.service";
 import { callsWaitingFor } from "@/controller/callPriority.controller";
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -42,12 +43,12 @@ const ownerWhere = (req: Request, userId?: string): Prisma.CampaignRecipientWher
 };
 
 /** the reply events the caller may see */
-const replyEvents = async (req: Request, extra: Prisma.MessageEventWhereInput, userId?: string) =>
+const replyEvents = async (req: Request, extra: Prisma.MessageEventWhereInput, userId?: string, channel?: "EMAIL" | "WHATSAPP") =>
   prisma.messageEvent.findMany({
     where: {
       type: "REPLIED",
       ...extra,
-      recipient: { ...ownerWhere(req, userId), spoc: await spocScopeWhere(req.user, req.scope!) },
+      recipient: { ...ownerWhere(req, userId), spoc: await spocScopeWhere(req.user, req.scope!), ...(channel && { campaign: { channel } }) },
     },
     orderBy: { at: "desc" },
     take: 2000,
@@ -121,7 +122,7 @@ export type ReplyRow = ReturnType<typeof shape>;
 export const listReplies = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof repliesQuery>;
   const since = new Date(Date.now() - q.days * 86_400_000);
-  const events = await replyEvents(req, { at: { gte: since }, ...(q.channel && { recipient: { campaign: { channel: q.channel } } }) }, q.userId);
+  const events = await replyEvents(req, { at: { gte: since } }, q.userId, q.channel);
   const lastIn = await lastInboundBySpoc([...new Set(events.map((e) => e.recipient.spocId))]);
   const now = Date.now();
   const all = events.map((e) => shape(e, lastIn, now));
@@ -281,13 +282,16 @@ export const svcQueuedReplies = async (_req: Request, res: Response) => {
       },
     },
   });
+  // 🔒 test lock: only the numbers / addresses named on the server
+  const lock = sendLock();
+  const toOf = (r: (typeof rows)[number]) => (r.recipient.campaign.channel === "WHATSAPP" ? (r.recipient.phone ?? r.recipient.spoc.phone) : (r.recipient.email ?? r.recipient.spoc.email));
   res.json({
     success: true,
-    data: rows.map((r) => ({
+    data: rows.filter((r) => lockAllows(lock, r.recipient.campaign.channel, toOf(r))).map((r) => ({
       id: r.id,
       tenantId: r.tenantId,
       channel: r.recipient.campaign.channel,
-      to: r.recipient.campaign.channel === "WHATSAPP" ? (r.recipient.phone ?? r.recipient.spoc.phone) : (r.recipient.email ?? r.recipient.spoc.email),
+      to: toOf(r),
       from: r.recipient.senderEmail,
       subject: r.recipient.campaign.channel === "EMAIL" ? `Re: ${(r.event.raw as Raw | null)?.subject ?? r.recipient.subject ?? ""}`.trim() : null,
       text: r.sentText,
@@ -321,6 +325,24 @@ export const svcReplyResult = async (req: Request, res: Response) => {
   res.json({ success: true });
 };
 
+const unanswered: Prisma.MessageEventWhereInput = { OR: [{ answer: null }, { answer: { status: { in: ["OPEN", "FAILED"] } } }] };
+
+/** the 🤖 Bot Room's "Replies to answer": MY WhatsApp replies of the last 7 days that can still be answered — the rows
+ *  GET /replies?status=answerable&channel=WHATSAPP&days=7&userId=<me> lists (needs req.scope of spocs.read) */
+export const waRepliesToAnswer = async (req: Request) => {
+  const events = await prisma.messageEvent.findMany({
+    where: {
+      type: "REPLIED",
+      at: { gte: new Date(Date.now() - 7 * 86_400_000) },
+      ...unanswered,
+      recipient: { ...ownerWhere(req, req.user.id), spoc: await spocScopeWhere(req.user, req.scope!), campaign: { channel: "WHATSAPP" } },
+    },
+    select: { at: true, recipient: { select: { spocId: true } } },
+  });
+  const lastIn = await lastInboundBySpoc([...new Set(events.map((e) => e.recipient.spocId))]);
+  return events.filter((e) => (lastIn.get(e.recipient.spocId) ?? e.at).getTime() + WINDOW_MS > Date.now()).length;
+};
+
 /** GET /replies/waiting — CASPA's "🔔 N things waiting for you" (polled every 2 min): MY answerable
  *  replies, MY call-priority SPOCs not called yet, MY overdue tasks. Always the caller's own. */
 export const waiting = async (req: Request, res: Response) => {
@@ -330,7 +352,7 @@ export const waiting = async (req: Request, res: Response) => {
       where: {
         type: "REPLIED",
         at: { gte: since },
-        OR: [{ answer: null }, { answer: { status: { in: ["OPEN", "FAILED"] } } }],
+        ...unanswered,
         recipient: { OR: [{ spoc: { handlerId: req.user.id } }, { campaign: { createdById: req.user.id } }] },
       },
       select: { at: true, recipient: { select: { spocId: true, campaign: { select: { channel: true } } } } },
