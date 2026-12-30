@@ -71,7 +71,7 @@ const PROGRAM_PAGE = 100;
 const PROGRAM_LINES = 5;
 
 /** per client: how many entries hold anything (= parsePrograms) and the first few, cut to what a list row shows */
-const programLines = async (key: "skilling" | "placement", ids: string[]) => {
+export const programLines = async (key: "skilling" | "placement", ids: string[]) => {
   if (!ids.length) return new Map<string, { n: number; first: Entry[] }>();
   const col = Prisma.raw(key === "skilling" ? `"skillingPrograms"` : `"placementPrograms"`);
   const shown = Prisma.raw(

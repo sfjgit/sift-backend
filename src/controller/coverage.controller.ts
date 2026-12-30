@@ -130,9 +130,9 @@ async function clientBaseWhere(req: Request, q: CoverageQuery): Promise<Prisma.C
   const seg = segmentWhere(q.segment);
   const segClient = seg && toClientWhere(seg);
   return {
-    ...(segClient && { AND: [segClient] }),
+    // the scope goes in as a whole: spread beside the others, its own AND / assignments would replace theirs (or be replaced)
+    AND: [await clientScopeWhere(req.user, req.scope!), ...(segClient ? [segClient] : [])],
     deletedAt: null,
-    ...(await clientScopeWhere(req.user, req.scope!)),
     ...(q.businessUnitId && { businessUnitId: q.businessUnitId }),
     ...(q.serviceLineId && { serviceLines: { some: { serviceLineId: q.serviceLineId } } }),
     ...(q.clientCategoryId && { company: { categoryId: q.clientCategoryId } }),
@@ -143,7 +143,7 @@ async function clientBaseWhere(req: Request, q: CoverageQuery): Promise<Prisma.C
 }
 
 /** the people at those clients */
-async function spocWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientSpocWhereInput> {
+export async function spocWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientSpocWhereInput> {
   const owners =
     q.owner === "me"
       ? [req.user.id]

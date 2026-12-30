@@ -23,6 +23,7 @@ import {
   getSpocSummary,
   spocSummaryQuery,
 } from "@/controller/coverage.controller";
+import { scopeClients, scopeClientsQuery } from "@/controller/scopeClients.controller";
 
 const router = Router();
 router.use(authenticateUser);
@@ -30,6 +31,8 @@ const read = authorize("clients.read");
 
 // the band of figures on top
 router.get("/coverage", read, validate.query(coverageQuery), getCoverage);
+// the clients behind the Total clients / No SPOC / Assigned cards
+router.get("/coverage/clients", read, validate.query(scopeClientsQuery), scopeClients);
 // one breakdown (by category, state, designation, sales status, handler, BU, service line)
 router.get("/coverage/by", read, validate.query(coverageByQuery), getCoverageBy);
 router.get("/coverage/trends", read, getCoverageTrends);
