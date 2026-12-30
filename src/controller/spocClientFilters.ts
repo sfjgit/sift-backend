@@ -155,7 +155,7 @@ export const workedClient: Prisma.ClientWhereInput = { spocs: { some: { isActive
 /**
  * Clients whose Skilling Programs / Placement Execution list has at least one entry with any
  * non-blank value — CASPA's b2ispoc_progHasExpr ('[]', '[{}]' and blanks are "no"), and the same
- * rule as the Coverage list (programmes.controller countPrograms).
+ * list the Programs window reads (programmes.controller).
  */
 export type ProgramKey = "skilling" | "placement" | "training" | "tech" | "job";
 /**
