@@ -10,7 +10,16 @@ import { senderReport, senderReportList, senderReportListQuery, senderReportQuer
 import { waCounts, waCountsQuery, waList, waListQuery } from "@/controller/waStatus.controller";
 import { waReport, waReportQuery } from "@/controller/waReport.controller";
 import { channelList, channelListQuery, linkedinList, linkedinListQuery, mailStatus, mailStatusClients, mailStatusClientsQuery, mailStatusLast, mailStatusLastBody, mailStatusQuery } from "@/controller/mailStatus.controller";
-import { assignedReport, assignedReportQuery, assignedReportSpocs, assignedSpocsBody } from "@/controller/assignedReport.controller";
+import {
+  assignedClientsBody,
+  assignedPickBody,
+  assignedReport,
+  assignedReportClients,
+  assignedReportQuery,
+  assignedReportSpocs,
+  assignedReportTotal,
+  assignedSpocsBody,
+} from "@/controller/assignedReport.controller";
 import { csrSpentClients, csrSpentQuery } from "@/controller/programmes.controller";
 import { authenticateUser } from "@/middleware/auth";
 import { authorize } from "@/middleware/authorize";
@@ -81,6 +90,8 @@ router.get("/breakdown", authorize("spocs.read"), validate.query(breakdownQuery)
 router.get("/csr-spent", authorize("client_financials.read"), validate.query(csrSpentQuery), csrSpentClients);
 // CASPA 🧭 Assigned Report: Sales Person × Client Category × Developer (+ the SPOCs behind a number)
 router.get("/assigned-report", authorize("spocs.read"), validate.query(assignedReportQuery), assignedReport);
+router.post("/assigned-report/total", authorize("spocs.read"), validate.request({ query: assignedReportQuery, body: assignedPickBody }), assignedReportTotal);
+router.post("/assigned-report/clients", authorize("spocs.read"), validate.request({ query: assignedReportQuery, body: assignedClientsBody }), assignedReportClients);
 router.post("/assigned-report/spocs", authorize("spocs.read"), validate.request({ query: assignedReportQuery, body: assignedSpocsBody }), assignedReportSpocs);
 router.get("/client-summary", authorize("spocs.read"), validate.query(clientSummaryQuery), clientSummary);
 router.get("/client-summary/export", authorize("spocs.export"), validate.query(clientSummaryExportQuery), exportClientSummary);

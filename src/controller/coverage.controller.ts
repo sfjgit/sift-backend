@@ -109,7 +109,7 @@ function clientPanel(q: CoverageQuery): Promise<ClientPanel> {
 }
 
 /** the clients this dashboard is about: client filters pick clients; SPOC filters need a matching SPOC */
-async function clientWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientWhereInput> {
+export async function clientWhere(req: Request, q: CoverageQuery): Promise<Prisma.ClientWhereInput> {
   const base = await clientBaseWhere(req, q);
   const panel = await panelWhere(req, q);
   if (!panel) return base;
@@ -213,7 +213,7 @@ interface SpocOnePass {
  * disagree about what "in view" means — CASPA computes its cards and its charts from different
  * queries, which is why its numbers drift apart.
  */
-async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql> {
+export async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Prisma.Sql> {
   const owners =
     q.owner === "me"
       ? [req.user.id]
