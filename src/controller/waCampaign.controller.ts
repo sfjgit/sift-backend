@@ -395,7 +395,7 @@ export const waemReport = async (req: Request, res: Response) => {
     include: {
       campaign: {
         select: {
-          id: true, campaignNo: true, status: true, dispatchedAt: true, waProgramme: { select: { name: true } },
+          id: true, campaignNo: true, name: true, status: true, dispatchedAt: true, waProgramme: { select: { name: true } },
           recipients: { select: { status: true, sentAt: true, deliveredAt: true, openedAt: true, repliedAt: true, events: { where: { type: "FAILED" }, select: { raw: true }, take: 1 } } },
         },
       },
@@ -430,6 +430,8 @@ export const waemReport = async (req: Request, res: Response) => {
     }
     return {
       id: r.id, campaignId: r.campaignId, campaignNo: r.campaign.campaignNo,
+      // as the WhatsApp Report names it, so a click there filters on this campaign
+      name: r.campaign.campaignNo ? `${r.campaign.campaignNo} · ${r.campaign.name}` : r.campaign.name,
       email: e ? { id: e.id, name: e.campaignNo ? `${e.campaignNo} · ${e.name}` : e.name } : null,
       category: e?.approval?.category ?? e?.approval?.serviceLine ?? "",
       message: r.campaign.waProgramme?.name ?? "", scheduledAt: r.scheduledAt, createdAt: r.createdAt,

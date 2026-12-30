@@ -164,9 +164,15 @@ const searchW = (q?: string): Prisma.ClientSpocWhereInput[] =>
     : [];
 const ROW = {
   id: true, firstName: true, lastName: true, designation: true, email: true, phone: true, linkedinUrl: true, callStatus: true,
-  client: { select: { id: true, name: true, company: { select: { category: { select: { label: true } } } } } },
+  client: {
+    select: {
+      id: true, name: true, company: { select: { category: { select: { label: true } } } },
+      csr: { select: { authorisedCategory: true, itExpenses: true } },
+    },
+  },
 } satisfies Prisma.ClientSpocSelect;
 const PAGE = 100;
+const STAGES = ["FRESH", "FU1", "FU2", "FU3", "FU4", "FU5"];
 
 export const channelList = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof channelListQuery>;
@@ -181,7 +187,7 @@ export const channelList = async (req: Request, res: Response) => {
       notesList: { select: { content: true, createdAt: true, author: { select: { firstName: true, lastName: true } } }, orderBy: { createdAt: "desc" }, take: 5 },
       callEvents: { select: { status: true, prevStatus: true, occurredAt: true }, orderBy: { occurredAt: "desc" }, take: 5 },
       tasks: { select: { title: true, dueAt: true, status: true }, orderBy: { createdAt: "desc" }, take: 5 },
-      campaignRecipients: { where: { sentAt: { not: null } }, select: { sentAt: true, campaign: { select: { channel: true } } } },
+      campaignRecipients: { where: { sentAt: { not: null } }, select: { stage: true, sentAt: true, campaign: { select: { channel: true } } } },
     },
     orderBy: { createdAt: "desc" },
     skip: (q.page - 1) * PAGE,
@@ -198,7 +204,8 @@ export const channelList = async (req: Request, res: Response) => {
         const m = campaignRecipients.filter((x) => x.campaign.channel === "EMAIL");
         const w = campaignRecipients.filter((x) => x.campaign.channel === "WHATSAPP");
         const last = (l: typeof m) => l.reduce<Date | null>((a, x) => (!a || (x.sentAt && x.sentAt > a) ? x.sentAt : a), null);
-        return { ...r, mails: m.length, lastMail: last(m), waSent: w.length, lastWa: last(w) };
+        const mailStage = m.reduce((a, x) => Math.max(a, STAGES.indexOf(x.stage)), -1); // -1 = never mailed
+        return { ...r, mails: m.length, mailStage, lastMail: last(m), waSent: w.length, lastWa: last(w) };
       }),
     },
   });
