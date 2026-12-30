@@ -13,7 +13,9 @@
 //   employee status / manager          → User.isActive / reportingToId
 // Who sees whom: sift's visibility scope, where CASPA used super admin / manager / lead designations; someone
 // who sees only themselves gets CASPA's non-admin view (their own SPOCs, their own row).
-// Not carried over: the B2I / B2G client types and their sub-filters (no B2I / B2G clients in sift), the
+//   s.type (CSR = "Enterprise" / B2I / B2G) → the SPOC's business unit (B2B / B2I / B2G)
+//   acred_type / tbl_b2g_data.category  → ClientInstitution.accreditations / client category
+// Not carried over: B2G "Department Category" (dep_category has no field in sift), the
 // "last working date ≥ 1 Nov 2025" rule for inactive staff (sift keeps no last working date), and the
 // "file uploaded" condition on Proposal Submitted (meeting files were not migrated, so the status alone counts).
 
@@ -24,7 +26,7 @@ import prisma from "@/utils/prisma/client";
 import { resolveScopeUserIds } from "@/services/scope.service";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const DRILL_LIMIT = 1000;
+const DRILL_PAGE = 100;
 
 /** CASPA's $status_cols, in its order */
 export const SALES_COLS = [
@@ -70,11 +72,15 @@ export const salesReviewQuery = z.object({
   bu: list,
   st: list,
   ccat: list,
+  type: z.enum(["B2B", "B2I", "B2G"]).optional(), // CASPA's "BU" pick
+  acred: list, // B2I accreditation
   // drill
   what: z.enum(["status", "meetings", "card"]).optional(),
   person: z.string().max(60).optional(), // user id, or empty = everyone in the report
   col: z.string().max(60).optional(), // a status column, "__conn", "__total"; a card: clients | total | updated | unupdated
   view: z.enum(Object.keys(MEET) as [MeetKey, ...MeetKey[]]).optional(),
+  find: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
 });
 type Q = z.infer<typeof salesReviewQuery>;
 
@@ -116,41 +122,50 @@ async function people(req: Request, q: Q) {
   return { ids, wide: ids === null, active, owners, vis };
 }
 
+/** the picks that describe the client: the table, the meetings and the cards all follow them */
+function clientSql(q: Q): Prisma.Sql[] {
+  const f: Prisma.Sql[] = [];
+  if (q.type) f.push(Prisma.sql`s."businessUnitId" IN (SELECT bu.id FROM "BusinessUnit" bu WHERE bu.code = ${q.type})`);
+  if (q.ccat.length) f.push(Prisma.sql`co."categoryId" = ANY(${q.ccat})`);
+  if (q.type === "B2I" && q.acred.length)
+    f.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientInstitution" i WHERE i."clientId" = c.id AND i.accreditations && ${q.acred})`);
+  return f;
+}
+
 /**
  * the report's SPOCs, each with the people it counts for: the client's SALES assignees in view, else its handler.
  * `cards` = the TaaS card set (service line TaaS, no BU / status / period filter — CASPA's $cardSql)
  */
 function spocsSql(req: Request, q: Q, p: Awaited<ReturnType<typeof people>>, cards = false) {
-  const f: Prisma.Sql[] = [];
+  const f = clientSql(q);
   if (cards) f.push(Prisma.sql`sl.code = 'TAAS'`);
   else {
     f.push(period(q, 's."workedAt"'));
     if (q.bu.length) f.push(Prisma.sql`upper(sl.code) = ANY(${q.bu.map((b) => b.toUpperCase())})`);
     if (q.st.length) f.push(Prisma.sql`s."salesStatusId" = ANY(${q.st})`);
   }
-  if (q.ccat.length) f.push(Prisma.sql`co."categoryId" = ANY(${q.ccat})`);
   return Prisma.sql`
     SELECT s.id, s."clientId" client_id, s."handlerId" handler_id, lower(coalesce(ssl.label, '')) st,
       coalesce(ssl.label, '') st_label, s."callConnected" cc, s."callStatusAt" cat, s."workedAt" worked_at,
-      coalesce(nullif(ARRAY(
-        SELECT a."userId" FROM "ClientAssignment" a
-        WHERE a."clientId" = s."clientId" AND a.role = 'SALES' AND a."endedAt" IS NULL AND a."userId" IN (${p.vis})
-        ORDER BY a."userId"), '{}'), ARRAY[s."handlerId"]) persons
+      coalesce(ap.ids, ARRAY[s."handlerId"]) persons
     FROM "ClientSpoc" s
     JOIN "Client" c ON c.id = s."clientId" AND c."deletedAt" IS NULL
     JOIN "User" h ON h.id = s."handlerId" AND h."isActive" = ${p.active}
     LEFT JOIN "Lookup" ssl ON ssl.id = s."salesStatusId"
     LEFT JOIN "ServiceLine" sl ON sl.id = s."serviceLineId"
     LEFT JOIN "ClientRegistration" co ON co."clientId" = c.id
+    LEFT JOIN (
+      SELECT a."clientId" client_id, array_agg(DISTINCT a."userId") ids FROM "ClientAssignment" a
+      WHERE a.role = 'SALES' AND a."endedAt" IS NULL AND a."userId" IN (${p.vis}) GROUP BY 1
+    ) ap ON ap.client_id = s."clientId"
     WHERE s."tenantId" = ${req.user.tenantId} AND s."isActive" = true AND s."handlerId" IN (${p.owners})
       AND ${Prisma.join(f, " AND ")}`;
 }
 
 /** CASPA's meeting query: meetings each person created (added_by), dated on the meeting date (inv_date) */
 function meetingsSql(req: Request, q: Q, p: Awaited<ReturnType<typeof people>>) {
-  const f: Prisma.Sql[] = [period(q, 't."dueAt"')];
+  const f = [period(q, 't."dueAt"'), ...clientSql(q)];
   if (q.bu.length) f.push(Prisma.sql`upper(sl.code) = ANY(${q.bu.map((b) => b.toUpperCase())})`);
-  if (q.ccat.length) f.push(Prisma.sql`co."categoryId" = ANY(${q.ccat})`);
   return Prisma.sql`
     FROM "WorkTask" t
     JOIN "MeetingDetail" md ON md."taskId" = t.id
@@ -171,12 +186,13 @@ export const salesReview = async (req: Request, res: Response) => {
   const p = await people(req, q);
   const conn = Prisma.sql`b.cc = true AND ${period(q, "b.cat")}`;
 
-  const [statusRows, meetRows, cardRows, salesOpts, mgrOpts, stOpts, catOpts] = await Promise.all([
+  const [statusRows, meetRows, cardRows, salesOpts, mgrOpts, stOpts, catOpts, acredOpts] = await Promise.all([
     prisma.$queryRaw<{ pid: string; k: string; n: bigint }[]>`
-      WITH b AS (${spocsSql(req, q, p)})
-      SELECT pid, b.st k, count(*) n FROM b, unnest(b.persons) pid WHERE b.st = ANY(${STATUS_KEYS}) GROUP BY 1, 2
+      WITH b AS (${spocsSql(req, q, p)}),
+        g AS (SELECT b.persons, b.st, count(*) n, count(*) FILTER (WHERE ${conn}) conn FROM b GROUP BY 1, 2)
+      SELECT pid, g.st k, sum(g.n)::bigint n FROM g, unnest(g.persons) pid WHERE g.st = ANY(${STATUS_KEYS}) GROUP BY 1, 2
       UNION ALL
-      SELECT pid, '__conn', count(*) FROM b, unnest(b.persons) pid WHERE ${conn} GROUP BY 1`,
+      SELECT pid, '__conn', sum(g.conn)::bigint FROM g, unnest(g.persons) pid WHERE g.conn > 0 GROUP BY 1`,
     prisma.$queryRaw<Record<string, unknown>[]>`
       SELECT t."createdById" pid, ${Prisma.join(
         Object.entries(MEET).map(([k, w]) => Prisma.sql`count(*) FILTER (WHERE ${Prisma.raw(w)}) ${Prisma.raw(`"${k}"`)}`),
@@ -205,11 +221,16 @@ export const salesReview = async (req: Request, res: Response) => {
       select: { id: true, label: true },
       orderBy: { label: "asc" },
     }),
-    prisma.lookup.findMany({
-      where: { type: "CLIENT_CATEGORY", isActive: true },
-      select: { id: true, label: true },
-      orderBy: { label: "asc" },
-    }),
+    // each category with the business units whose clients use it (CASPA keeps one list per client type)
+    prisma.$queryRaw<{ id: string; label: string; bus: string[] }[]>`
+      SELECT l.id, l.label, array_agg(DISTINCT bu.code) bus
+      FROM "ClientRegistration" co
+      JOIN "Client" c ON c.id = co."clientId" AND c."deletedAt" IS NULL AND c."tenantId" = ${req.user.tenantId}
+      JOIN "BusinessUnit" bu ON bu.id = c."businessUnitId"
+      JOIN "Lookup" l ON l.id = co."categoryId" AND l."isActive"
+      GROUP BY l.id, l.label ORDER BY l.label`,
+    prisma.$queryRaw<{ a: string }[]>`
+      SELECT DISTINCT unnest(accreditations) a FROM "ClientInstitution" WHERE "tenantId" = ${req.user.tenantId} ORDER BY 1`,
   ]);
 
   // pivot, one row per person (CASPA $pivot); all-zero rows dropped, your own row kept if you see only yourself
@@ -272,11 +293,12 @@ export const salesReview = async (req: Request, res: Response) => {
       grand,
       cards: { ...cards, unupdated: Math.max(0, cards.total - cards.updated) },
       options: {
-        sales: salesOpts.map(({ id, label }) => ({ id, label })),
+        sales: salesOpts,
         manager: mgrOpts,
         serviceLine: ["CSR", "KaaS", "TaaS"],
         salesStatus: stOpts,
         clientCategory: catOpts,
+        accreditation: acredOpts.map((x) => x.a),
       },
     },
   });
@@ -287,6 +309,11 @@ export const salesReviewDrill = async (req: Request, res: Response) => {
   const q = req.validatedQuery as Q;
   const p = await people(req, q);
   const person = q.person ? Prisma.sql`${q.person} = ANY(b.persons)` : Prisma.sql`true`;
+  const seesContact = !!req.permissions?.["spocs.view_contact"];
+  const like = q.find ? `%${q.find.replace(/[\\%_]/g, "\\$&")}%` : null;
+  const paging = Prisma.sql`LIMIT ${DRILL_PAGE} OFFSET ${(q.page - 1) * DRILL_PAGE}`;
+  const send = (kind: string, rows: Record<string, unknown>[]) =>
+    res.json({ success: true, data: { kind, total: num(rows[0]?.total), rows: rows.map(({ total, ...r }) => (void total, r)) } });
 
   if (q.what === "meetings") {
     const w = MEET[q.view ?? "planned"];
@@ -299,8 +326,9 @@ export const salesReviewDrill = async (req: Request, res: Response) => {
         CASE sl.code WHEN 'KAAS' THEN 'KaaS' WHEN 'TAAS' THEN 'TaaS' ELSE coalesce(sl.code, '') END sl,
         count(*) OVER () total
       ${meetingsSql(req, q, p)} AND ${Prisma.raw(w)} ${who}
-      ORDER BY t."dueAt" DESC NULLS LAST LIMIT ${DRILL_LIMIT}`;
-    res.json({ success: true, data: { kind: "meetings", total: num(rows[0]?.total), rows: rows.map(({ total, ...r }) => (void total, r)) } });
+        ${like ? Prisma.sql`AND concat_ws(' ', t.title, c.name, s."firstName", s."lastName", s.designation) ILIKE ${like}` : Prisma.empty}
+      ORDER BY t."dueAt" DESC NULLS LAST, t.id ${paging}`;
+    send("meetings", rows);
     return;
   }
 
@@ -325,23 +353,33 @@ export const salesReviewDrill = async (req: Request, res: Response) => {
     const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
       WITH b AS (${spocsSql(req, q, p, true)})
       SELECT c.id client_id, c.name client, count(*)::int spocs, count(*) OVER () total
-      FROM b JOIN "Client" c ON c.id = b.client_id GROUP BY c.id, c.name ORDER BY c.name LIMIT ${DRILL_LIMIT}`;
-    res.json({ success: true, data: { kind: "clients", total: num(rows[0]?.total), rows: rows.map(({ total, ...r }) => (void total, r)) } });
+      FROM b JOIN "Client" c ON c.id = b.client_id
+      ${like ? Prisma.sql`WHERE c.name ILIKE ${like}` : Prisma.empty}
+      GROUP BY c.id, c.name ORDER BY c.name, c.id ${paging}`;
+    send("clients", rows);
     return;
   }
 
+  // the page of ids first, so the names and phone numbers are read for 100 SPOCs and not for the whole list
+  const contact = seesContact ? Prisma.sql`, s.phone, s.email` : Prisma.empty;
+  const found = like
+    ? Prisma.sql`AND EXISTS (SELECT 1 FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE s.id = b.id
+        AND concat_ws(' ', s."firstName", s."lastName", s.designation, c.name ${contact}) ILIKE ${like})`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<Record<string, unknown>[]>`
-    WITH b AS (${spocsSql(req, q, p, card)})
+    WITH b AS (${spocsSql(req, q, p, card)}),
+      pg AS (SELECT b.*, count(*) OVER () total FROM b WHERE ${where} ${found} ORDER BY b.worked_at DESC NULLS LAST, b.id ${paging})
     SELECT b.id, b.client_id, c.name client, trim(s."firstName" || ' ' || coalesce(s."lastName", '')) spoc,
-      coalesce(s.designation, '') designation, coalesce(s.phone, '') phone, coalesce(s.email, '') email,
+      coalesce(s.designation, '') designation,
+      ${seesContact ? Prisma.sql`coalesce(s.phone, '')` : Prisma.sql`''`} phone,
+      ${seesContact ? Prisma.sql`coalesce(s.email, '')` : Prisma.sql`''`} email,
       b.st_label sales_status, s."callStatus"::text call_status, b.cc connected, b.cat call_at, b.worked_at,
       ${name("h")} added_by,
       (SELECT string_agg(${name("u")}, ', ' ORDER BY u."firstName") FROM "User" u WHERE u.id = ANY(b.persons)) counted_for,
       CASE sl.code WHEN 'KAAS' THEN 'KaaS' WHEN 'TAAS' THEN 'TaaS' ELSE coalesce(sl.code, '') END sl,
-      count(*) OVER () total
-    FROM b JOIN "ClientSpoc" s ON s.id = b.id JOIN "Client" c ON c.id = b.client_id JOIN "User" h ON h.id = b.handler_id
+      b.total
+    FROM pg b JOIN "ClientSpoc" s ON s.id = b.id JOIN "Client" c ON c.id = b.client_id JOIN "User" h ON h.id = b.handler_id
     LEFT JOIN "ServiceLine" sl ON sl.id = s."serviceLineId"
-    WHERE ${where}
-    ORDER BY b.worked_at DESC NULLS LAST, c.name LIMIT ${DRILL_LIMIT}`;
-  res.json({ success: true, data: { kind: "spocs", total: num(rows[0]?.total), rows: rows.map(({ total, ...r }) => (void total, r)) } });
+    ORDER BY b.worked_at DESC NULLS LAST, b.id`;
+  send("spocs", rows);
 };
