@@ -784,6 +784,20 @@ export const listApprovals = async (req: Request, res: Response) => {
   for (const r of rows) await catchUp(r);
 
   const aIds = rows.map((r) => r.id);
+  // segment tabs (CASPA: usertype 35 and admin): which SPOCs fall in IT / Non-IT / IT-expenses / implementor / donor.
+  // Worked out while the big list below is read, the five tabs together: each is a trip to the database.
+  const segOn = req.user.isSuperAdmin || req.user.caspaUserType === 35;
+  const segments = (async () => {
+    const seg = new Map<string, string[]>();
+    if (!segOn || !aIds.length) return seg;
+    const all = (await prisma.campaignApprovalSpoc.findMany({ where: { approvalId: { in: aIds } }, select: { spocId: true }, distinct: ["spocId"] })).map((x) => x.spocId);
+    const hits = await Promise.all(
+      SEGMENTS.map((s) => prisma.clientSpoc.findMany({ where: { AND: [{ id: { in: all } }, segmentWhere(s)!] }, select: { id: true } })),
+    );
+    SEGMENTS.forEach((s, i) => hits[i]!.forEach((h) => seg.set(h.id, [...(seg.get(h.id) ?? []), s])));
+    return seg;
+  })();
+  segments.catch(() => undefined); // if the list below fails first, that error is the one to report
   const recips = aIds.length
     ? await prisma.$queryRaw<
         {
@@ -812,16 +826,7 @@ export const listApprovals = async (req: Request, res: Response) => {
       WHERE cas."approvalId" = ANY(${aIds})
       ORDER BY c.name, name`
     : [];
-  // segment tabs (CASPA: usertype 35 and admin): which SPOCs fall in IT / Non-IT / IT-expenses / implementor / donor
-  const segOn = req.user.isSuperAdmin || req.user.caspaUserType === 35;
-  const seg = new Map<string, string[]>();
-  if (segOn && recips.length) {
-    const all = [...new Set(recips.map((r) => r.spoc_id))];
-    for (const s of SEGMENTS) {
-      const hit = await prisma.clientSpoc.findMany({ where: { AND: [{ id: { in: all } }, segmentWhere(s)!] }, select: { id: true } });
-      for (const h of hit) seg.set(h.id, [...(seg.get(h.id) ?? []), s]);
-    }
-  }
+  const seg = await segments;
 
   const userIds = new Set<string>([uid]);
   for (const r of rows) [r.createdById, r.l1UserId, r.l2UserId, r.l3UserId, r.l4UserId].forEach((x) => x && userIds.add(x));
@@ -936,7 +941,8 @@ export const listApprovals = async (req: Request, res: Response) => {
       canReslot: unsent.has(r.campaignId) && (req.user.isSuperAdmin || r.createdById === uid || r.l4UserId === uid),
       comments,
       recipientsTotal: total,
-      recipients: list.slice(0, 500).map((x) => {
+      // on my turn all of them: an un-ticked SPOC is rejected, so none may be missing from the screen
+      recipients: (myTurn ? list : list.slice(0, 500)).map((x) => {
         const h = history(x.spoc_id);
         const l2 = h.filter((c) => c.level === 2);
         return {

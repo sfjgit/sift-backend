@@ -24,7 +24,7 @@ import prisma from "@/utils/prisma/client";
 import { associateSpocSql, clientScopeWhere, getReportingLineIds, ownedSpocWhere, resolveScopeUserIds, spocScopeWhere } from "@/services/scope.service";
 import { TOKEN_COLS, clientFilterWhere, programClientIds, workedClient } from "@/controller/spocClientFilters";
 import { swr } from "@/utils/swrCache";
-import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
+import { EMPTY_LIST_QUERY, segmentWhere, spocListWhere, toSpocResponse } from "@/controller/spoc.controller";
 import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 
 export const coverageQuery = z.object({
@@ -125,7 +125,11 @@ async function clientBaseWhere(req: Request, q: CoverageQuery): Promise<Prisma.C
       : q.owner === "team"
         ? [req.user.id, ...(await getReportingLineIds(req.user.id))]
         : null;
+  // the IT / Non-IT / Implementor / Donor tabs describe the client, so they narrow clients too
+  const seg = segmentWhere(q.segment);
+  const segClient = seg && toClientWhere(seg);
   return {
+    ...(segClient && { AND: [segClient] }),
     deletedAt: null,
     ...(await clientScopeWhere(req.user, req.scope!)),
     ...(q.businessUnitId && { businessUnitId: q.businessUnitId }),
@@ -329,6 +333,8 @@ function finishSlice(and: Prisma.Sql[], q: CoverageQuery): Prisma.Sql {
     )`;
     if (q.segment === "it") and.push(isIt);
     else if (q.segment === "nonit") and.push(Prisma.sql`NOT ${isIt}`);
+    else if (q.segment === "itexp")
+      and.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientCsr" cx WHERE cx."clientId" = c.id AND cx."itExpenses" IS NOT NULL AND cx."itExpenses" <> '')`);
     else if (q.segment === "impl") and.push(role("IMPLEMENTING_AGENCY"));
     else if (q.segment === "donor") and.push(role("DONOR"));
   }
@@ -891,85 +897,264 @@ export const getCoverageTrends = async (req: Request, res: Response) => {
 //
 // `groupBy` asks what to group by, so the same matrix also cuts by business unit or service
 // line — the thing their six separate files each hard-coded one of.
+//
+// Two grouped queries, whatever the number of rows (it was seven counts PER row, all at once,
+// which emptied the connection pool). The SPOC side is the cards' own slice, and the records
+// behind a number (…/report/clients, …/report/spocs) are read from the same slice plus the same
+// group, so a number and its pop-up cannot disagree. key "" = CASPA's "N/A" row.
 export const coverageReportQuery = coverageQuery.extend({
   groupBy: z.enum(["category", "businessUnit", "serviceLine", "state"]).default("category"),
 });
+type GroupBy = z.infer<typeof coverageReportQuery>["groupBy"];
+
+/** the group a SPOC row (s, c) falls in */
+const REPORT_KEY: Record<GroupBy, Prisma.Sql> = {
+  category: Prisma.sql`coalesce((SELECT cr."categoryId" FROM "ClientRegistration" cr WHERE cr."clientId" = c.id), '')`,
+  businessUnit: Prisma.sql`s."businessUnitId"`,
+  serviceLine: Prisma.sql`s."serviceLineId"`,
+  state: Prisma.sql`coalesce((SELECT l.state FROM "ClientLocation" l
+    WHERE l."clientId" = c.id AND l."isPrimary" AND l."isActive" ORDER BY l.id LIMIT 1), '')`,
+};
+/** the client itself is in the SPOC's group: a B2B client's SPOC can sit in another unit, and then it is no B2B "client with SPOC" */
+const CLIENT_IN_GROUP: Record<GroupBy, Prisma.Sql> = {
+  category: Prisma.sql`TRUE`,
+  state: Prisma.sql`TRUE`,
+  businessUnit: Prisma.sql`c."businessUnitId" = s."businessUnitId"`,
+  serviceLine: Prisma.sql`EXISTS (SELECT 1 FROM "ClientServiceLine" il WHERE il."clientId" = c.id AND il."serviceLineId" = s."serviceLineId")`,
+};
+const SQL_HAS = {
+  email: Prisma.sql`(s.email IS NOT NULL AND s.email <> '')`,
+  phone: Prisma.sql`(s.phone IS NOT NULL AND s.phone <> '')`,
+  linkedin: Prisma.sql`(s."linkedinUrl" IS NOT NULL AND s."linkedinUrl" <> '')`,
+};
+
+/** the same group on the client's side ("" = N/A) */
+function inReportGroup(groupBy: GroupBy, key: string): Prisma.ClientWhereInput {
+  if (groupBy === "businessUnit") return { businessUnitId: key };
+  if (groupBy === "serviceLine") return { serviceLines: key ? { some: { serviceLineId: key } } : { none: {} } };
+  if (groupBy === "state") {
+    const main = { isPrimary: true, isActive: true };
+    return { locations: key ? { some: { ...main, state: key } } : { none: { ...main, state: { not: null }, NOT: { state: "" } } } };
+  }
+  return key ? { company: { categoryId: key } } : { OR: [{ company: null }, { company: { categoryId: null } }] };
+}
+
+/** clients per group; whoever is in no group is N/A */
+async function clientsPerGroup(req: Request, q: z.infer<typeof coverageReportQuery>): Promise<{ total: number; by: Map<string, number> }> {
+  const where = await clientWhere(req, q);
+  const groups =
+    q.groupBy === "businessUnit"
+      ? prisma.client.groupBy({ by: ["businessUnitId"], where, _count: { _all: true } }).then((r) => r.map((x) => [x.businessUnitId, x._count._all] as const))
+      : q.groupBy === "serviceLine"
+        ? prisma.clientServiceLine.groupBy({ by: ["serviceLineId"], where: { client: where }, _count: { _all: true } }).then((r) => r.map((x) => [x.serviceLineId, x._count._all] as const))
+        : q.groupBy === "state"
+          ? prisma.clientLocation
+              .groupBy({ by: ["state"], where: { isPrimary: true, isActive: true, client: where }, _count: { _all: true } })
+              .then((r) => r.map((x) => [x.state, x._count._all] as const))
+          : prisma.clientCompany.groupBy({ by: ["categoryId"], where: { client: where }, _count: { _all: true } }).then((r) => r.map((x) => [x.categoryId, x._count._all] as const));
+  const [total, none, rows] = await Promise.all([
+    prisma.client.count({ where }),
+    q.groupBy === "businessUnit" ? Promise.resolve(0) : prisma.client.count({ where: { AND: [where, inReportGroup(q.groupBy, "")] } }),
+    groups,
+  ]);
+  const by = new Map(rows.filter((r): r is readonly [string, number] => !!r[0]));
+  if (none) by.set("", none);
+  return { total, by };
+}
+
+interface ReportStats {
+  key: string | null;
+  clients: number;
+  spocs: number;
+  email: number;
+  phone: number;
+  both: number;
+  linkedin: number;
+}
 
 export const getCoverageReport = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof coverageReportQuery>;
-  const baseClients = await clientWhere(req, q);
-  const baseSpocs = await spocWhere(req, q);
+  const [clients, stats, names] = await Promise.all([
+    clientsPerGroup(req, q),
+    spocSliceSql(req, q).then(
+      (where) => prisma.$queryRaw<ReportStats[]>`
+        SELECT x.key, COUNT(*)::int AS spocs,
+          (CASE WHEN GROUPING(x.key) = 1 THEN COUNT(DISTINCT x."clientId") ELSE COUNT(DISTINCT x."clientId") FILTER (WHERE x.own) END)::int AS clients,
+          COUNT(*) FILTER (WHERE x.e)::int AS email, COUNT(*) FILTER (WHERE x.m)::int AS phone,
+          COUNT(*) FILTER (WHERE x.e AND x.m)::int AS both, COUNT(*) FILTER (WHERE x.li)::int AS linkedin
+        FROM (
+          SELECT s."clientId", ${REPORT_KEY[q.groupBy]} AS key, ${CLIENT_IN_GROUP[q.groupBy]} AS own,
+            ${SQL_HAS.email} AS e, ${SQL_HAS.phone} AS m, ${SQL_HAS.linkedin} AS li
+          FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
+          WHERE ${where}
+        ) x
+        GROUP BY GROUPING SETS ((x.key), ())`,
+    ),
+    q.groupBy === "businessUnit"
+      ? prisma.businessUnit.findMany({ select: { id: true, name: true } }).then((r) => r.map((x) => [x.id, x.name] as const))
+      : q.groupBy === "serviceLine"
+        ? prisma.serviceLine.findMany({ select: { id: true, name: true } }).then((r) => r.map((x) => [x.id, x.name] as const))
+        : q.groupBy === "category"
+          ? prisma.lookup.findMany({ where: { type: "CLIENT_CATEGORY" }, select: { id: true, label: true } }).then((r) => r.map((x) => [x.id, x.label] as const))
+          : Promise.resolve([] as (readonly [string, string])[]),
+  ]);
 
-  // the rows of the matrix, and how to narrow each side to one of them
-  const groups: { key: string; label: string }[] = [];
-  let narrowClients: (key: string) => Prisma.ClientWhereInput;
-  let narrowSpocs: (key: string) => Prisma.ClientSpocWhereInput;
+  const label = new Map<string, string>(names);
+  const total = clients.by;
+  const byKey = new Map(stats.filter((s) => s.key !== null).map((s) => [s.key!, s]));
+  const none: ReportStats = { key: null, clients: 0, spocs: 0, email: 0, phone: 0, both: 0, linkedin: 0 };
+  const shape = (key: string, name: string, totalClients: number, s: ReportStats) => ({
+    key,
+    label: name,
+    totalClients,
+    clientsWithSpoc: s.clients,
+    clientsWithoutSpoc: Math.max(0, totalClients - s.clients),
+    spocs: s.spocs,
+    hasEmail: s.email,
+    noEmail: s.spocs - s.email,
+    hasMobile: s.phone,
+    noMobile: s.spocs - s.phone,
+    hasEmailAndMobile: s.both,
+    hasLinkedin: s.linkedin,
+    noLinkedin: s.spocs - s.linkedin,
+  });
+  const rows = [...new Set([...total.keys(), ...byKey.keys()])]
+    .map((k) => shape(k, k === "" ? "N/A" : (label.get(k) ?? k), total.get(k) ?? 0, byKey.get(k) ?? none))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  res.json({
+    success: true,
+    // the grand row counts each client once, also where a client sits in several groups
+    data: { rows, grand: shape("__all", "All", clients.total, stats.find((s) => s.key === null) ?? none) },
+  });
+};
 
-  if (q.groupBy === "businessUnit") {
-    const rows = await prisma.businessUnit.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } });
-    groups.push(...rows.map((r) => ({ key: r.id, label: r.name })));
-    narrowClients = (key) => ({ businessUnitId: key });
-    narrowSpocs = (key) => ({ businessUnitId: key });
-  } else if (q.groupBy === "serviceLine") {
-    const rows = await prisma.serviceLine.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } });
-    groups.push(...rows.map((r) => ({ key: r.id, label: r.name })));
-    narrowClients = (key) => ({ serviceLines: { some: { serviceLineId: key } } });
-    narrowSpocs = (key) => ({ serviceLineId: key });
-  } else if (q.groupBy === "state") {
-    const rows = await prisma.clientLocation.groupBy({
-      by: ["state"],
-      where: { isPrimary: true, isActive: true, client: baseClients },
-      _count: true,
-      orderBy: { _count: { state: "desc" } },
-      take: 25,
-    });
-    groups.push(...rows.filter((r) => r.state).map((r) => ({ key: r.state!, label: r.state! })));
-    narrowClients = (key) => ({ locations: { some: { isPrimary: true, state: key } } });
-    narrowSpocs = (key) => ({ client: { locations: { some: { isPrimary: true, state: key } } } });
-  } else {
-    const rows = await prisma.lookup.findMany({
-      where: { type: "CLIENT_CATEGORY", isActive: true },
-      select: { id: true, label: true },
-      orderBy: [{ order: "asc" }, { label: "asc" }],
-    });
-    groups.push(...rows.map((r) => ({ key: r.id, label: r.label })));
-    narrowClients = (key) => ({ company: { categoryId: key } });
-    narrowSpocs = (key) => ({ client: { company: { categoryId: key } } });
-  }
+// ── the records behind one number of the report (CASPA catDrillOverlay) ──
+// `key` absent = the "All" row.
+export const coverageReportRowsQuery = coverageReportQuery.extend({
+  key: z.string().max(200).optional(),
+  metric: z
+    .enum(["all", "with", "without", "spocs", "hasEmail", "noEmail", "hasMobile", "noMobile", "both", "hasLinkedin", "noLinkedin"])
+    .default("spocs"),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+});
+type RowsQuery = z.infer<typeof coverageReportRowsQuery>;
 
-  const row = async (g: { key: string; label: string }) => {
-    const clients: Prisma.ClientWhereInput = { AND: [baseClients, narrowClients(g.key)] };
-    const spocs: Prisma.ClientSpocWhereInput = { AND: [baseSpocs, narrowSpocs(g.key)] };
-    const n = (w: Prisma.ClientSpocWhereInput) => prisma.clientSpoc.count({ where: { AND: [spocs, w] } });
-    const [totalClients, clientsWithSpoc, allSpocs, hasEmail, hasMobile, hasLinkedin, hasBoth] = await Promise.all([
-      prisma.client.count({ where: clients }),
-      prisma.client.count({ where: { ...clients, spocs: { some: spocs } } }),
-      prisma.clientSpoc.count({ where: spocs }),
-      n(present("email")),
-      n(present("phone")),
-      n(present("linkedinUrl")),
-      n({ AND: [present("email"), present("phone")] }),
-    ]);
-    return {
-      key: g.key,
-      label: g.label,
-      totalClients,
-      clientsWithSpoc,
-      clientsWithoutSpoc: Math.max(0, totalClients - clientsWithSpoc),
-      spocs: allSpocs,
-      hasEmail,
-      noEmail: allSpocs - hasEmail,
-      hasMobile,
-      noMobile: allSpocs - hasMobile,
-      hasEmailAndMobile: hasBoth,
-      hasLinkedin,
-      noLinkedin: allSpocs - hasLinkedin,
-    };
+/** clients of one row: all, with a SPOC, or without one; each with its SPOC counts in this slice */
+export const getCoverageReportClients = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as RowsQuery;
+  const [base, slice, people] = await Promise.all([clientWhere(req, q), spocSliceSql(req, q), spocWhere(req, q)]);
+  const where = q.key === undefined ? slice : Prisma.sql`${slice} AND ${REPORT_KEY[q.groupBy]} = ${q.key} AND ${CLIENT_IN_GROUP[q.groupBy]}`;
+  // no SPOC of this slice (and, by business unit / service line, of this row): the slice's own "both wrong" rule applies
+  const noSpoc: Prisma.ClientWhereInput = {
+    AND: [
+      base,
+      ...(q.key === undefined ? [] : [inReportGroup(q.groupBy, q.key)]),
+      {
+        spocs: {
+          none: {
+            AND: [
+              people,
+              { OR: [{ dataFlag: null }, { dataFlag: { not: "BOTH_WRONG" } }] },
+              ...(q.key !== undefined && q.groupBy === "businessUnit" ? [{ businessUnitId: q.key }] : []),
+              ...(q.key !== undefined && q.groupBy === "serviceLine" ? [{ serviceLineId: q.key }] : []),
+            ],
+          },
+        },
+      },
+    ],
   };
+  const skip = (q.page - 1) * q.limit;
+  const [[w], withoutSpoc, top] = await Promise.all([
+    q.metric === "without"
+      ? Promise.resolve([{ n: 0 }])
+      : prisma.$queryRaw<{ n: number }[]>`SELECT COUNT(DISTINCT s."clientId")::int AS n FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${where}`,
+    q.metric === "with" ? Promise.resolve(0) : prisma.client.count({ where: noSpoc }),
+    // most SPOCs first (CASPA order)
+    q.metric === "without"
+      ? Promise.resolve([])
+      : prisma.$queryRaw<{ id: string; spocs: number; email: number; mobile: number; both: number }[]>`
+          SELECT c.id, COUNT(*)::int AS spocs, COUNT(*) FILTER (WHERE ${SQL_HAS.email})::int AS email,
+            COUNT(*) FILTER (WHERE ${SQL_HAS.phone})::int AS mobile, COUNT(*) FILTER (WHERE ${SQL_HAS.email} AND ${SQL_HAS.phone})::int AS both
+          FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${where}
+          GROUP BY c.id, c.name ORDER BY 2 DESC, c.name, c.id LIMIT ${q.limit} OFFSET ${skip}`,
+  ]);
+  const withSpoc = w?.n ?? 0;
+  // then the ones without a SPOC, where the page reaches them
+  const room = q.metric === "with" ? 0 : q.limit - top.length;
+  const rest = room > 0 ? await prisma.client.findMany({ where: noSpoc, select: { id: true }, orderBy: [{ name: "asc" }, { id: "asc" }], skip: Math.max(0, skip - withSpoc), take: room }) : [];
+  const page = [...top, ...rest.map((c) => ({ id: c.id, spocs: 0, email: 0, mobile: 0, both: 0 }))];
+  const rows = await prisma.client.findMany({
+    where: { id: { in: page.map((c) => c.id) } },
+    select: { id: true, name: true, legacyCaspaId: true, company: { select: { industry: { select: { label: true } } } } },
+  });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  res.json({
+    success: true,
+    data: {
+      total: withSpoc + withoutSpoc,
+      withSpoc,
+      withoutSpoc,
+      rows: page.flatMap((p) => {
+        const c = byId.get(p.id);
+        return c ? [{ ...p, caspaId: c.legacyCaspaId, name: c.name, industry: c.company?.industry?.label ?? null }] : [];
+      }),
+    },
+  });
+};
 
-  const rows = await Promise.all(groups.map(row));
-  // a category nobody is in is noise on a dashboard
-  res.json({ success: true, data: rows.filter((r) => r.totalClients > 0 || r.spocs > 0) });
+/** SPOCs of one row and one column */
+export const getCoverageReportSpocs = async (req: Request, res: Response) => {
+  const q = req.validatedQuery as RowsQuery;
+  const want: Partial<Record<RowsQuery["metric"], Prisma.Sql>> = {
+    hasEmail: SQL_HAS.email,
+    noEmail: Prisma.sql`NOT ${SQL_HAS.email}`,
+    hasMobile: SQL_HAS.phone,
+    noMobile: Prisma.sql`NOT ${SQL_HAS.phone}`,
+    both: Prisma.sql`${SQL_HAS.email} AND ${SQL_HAS.phone}`,
+    hasLinkedin: SQL_HAS.linkedin,
+    noLinkedin: Prisma.sql`NOT ${SQL_HAS.linkedin}`,
+  };
+  const where = Prisma.join(
+    [
+      await spocSliceSql(req, q),
+      ...(q.key === undefined ? [] : [Prisma.sql`${REPORT_KEY[q.groupBy]} = ${q.key}`]),
+      ...(want[q.metric] ? [want[q.metric]!] : []),
+    ],
+    " AND ",
+  );
+  const [ids, [count]] = await Promise.all([
+    prisma.$queryRaw<{ id: string }[]>`
+      SELECT s.id FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${where}
+      ORDER BY c.name, s."firstName", s.id LIMIT ${q.limit} OFFSET ${(q.page - 1) * q.limit}`,
+    prisma.$queryRaw<{ n: number }[]>`SELECT COUNT(*)::int AS n FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId" WHERE ${where}`,
+  ]);
+  const rows = await prisma.clientSpoc.findMany({
+    where: { id: { in: ids.map((r) => r.id) } },
+    select: {
+      id: true, firstName: true, lastName: true, designation: true, email: true, phone: true, linkedinUrl: true, state: true, distanceKm: true,
+      businessUnit: { select: { name: true } },
+      serviceLine: { select: { name: true } },
+      client: { select: { id: true, name: true, company: { select: { category: { select: { label: true } } } } } },
+    },
+  });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  res.json({
+    success: true,
+    data: {
+      total: count?.n ?? 0,
+      rows: ids.flatMap(({ id }) => {
+        const raw = byId.get(id);
+        if (!raw) return [];
+        const s = toSpocResponse(raw, req.permissions ?? {});
+        return [{
+          id, name: `${s.firstName} ${s.lastName ?? ""}`.trim(), designation: s.designation, email: s.email, phone: s.phone, linkedin: s.linkedinUrl,
+          state: s.state, distanceKm: s.distanceKm === null ? null : Number(s.distanceKm), bu: s.businessUnit.name, sl: s.serviceLine.name,
+          client: { id: s.client.id, name: s.client.name, category: s.client.company?.category?.label ?? null },
+        }];
+      }),
+    },
+  });
 };
 
 // ── GET /dashboard/coverage/spoc-summary — SL1, CASPA's 🎯 SPOC Summary (b2ispoc_handleSpocSummary)

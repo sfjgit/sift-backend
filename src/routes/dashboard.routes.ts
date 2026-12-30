@@ -13,9 +13,12 @@ import {
   coverageByQuery,
   coverageQuery,
   coverageReportQuery,
+  coverageReportRowsQuery,
   getCoverage,
   getCoverageBy,
   getCoverageReport,
+  getCoverageReportClients,
+  getCoverageReportSpocs,
   getCoverageTrends,
   getSpocSummary,
   spocSummaryQuery,
@@ -34,5 +37,8 @@ router.get("/coverage/trends", read, getCoverageTrends);
 router.get("/coverage/spoc-summary", read, validate.query(spocSummaryQuery), getSpocSummary);
 // the coverage matrix — CASPA's Category Report, groupable
 router.get("/coverage/report", read, validate.query(coverageReportQuery), getCoverageReport);
+// the clients / SPOCs behind one of its numbers
+router.get("/coverage/report/clients", read, validate.query(coverageReportRowsQuery), getCoverageReportClients);
+router.get("/coverage/report/spocs", authorize("spocs.read"), validate.query(coverageReportRowsQuery), getCoverageReportSpocs);
 
 export default router;
