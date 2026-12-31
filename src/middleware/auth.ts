@@ -39,16 +39,32 @@ export const AUTH_USER_SELECT = {
 const AUTH_TTL_MS = 10_000;
 type AuthRow = Prisma.UserGetPayload<{ select: typeof AUTH_USER_SELECT }>;
 const authRows = new Map<string, { row: AuthRow | null; at: number }>();
+const authLoading = new Map<string, Promise<AuthRow | null>>();
 async function loadAuthUser(id: string): Promise<AuthRow | null> {
   const hit = authRows.get(id);
   if (hit && Date.now() - hit.at < AUTH_TTL_MS) return hit.row && { ...hit.row };
-  const row = await prisma.user.findUnique({ where: { id }, select: AUTH_USER_SELECT });
-  if (authRows.size > 5000) authRows.clear();
-  authRows.set(id, { row, at: Date.now() });
+  // the page's first ~30 requests arrive together: they share one lookup
+  let p = authLoading.get(id);
+  if (!p) {
+    p = prisma.user.findUnique({ where: { id }, select: AUTH_USER_SELECT }).then((row) => {
+      // forgotten meanwhile (role / status changed): answer, but don't keep the older row
+      if (authLoading.get(id) === p) {
+        if (authRows.size > 5000) authRows.clear();
+        authRows.set(id, { row, at: Date.now() });
+      }
+      return row;
+    }).finally(() => {
+      if (authLoading.get(id) === p) authLoading.delete(id);
+    });
+    authLoading.set(id, p);
+  }
+  const row = await p;
   return row && { ...row };
 }
 /** forget a user's cached row — call after changing their role, status or tenant */
-export const forgetAuthUser = (id?: string) => (id ? authRows.delete(id) : authRows.clear());
+export const forgetAuthUser = (id?: string) => {
+  for (const m of [authRows, authLoading]) if (id) m.delete(id); else m.clear();
+};
 
 // ─── Authenticate User ────────────────────────────────────────────────────────
 // JWT contains only { id } — everything else fetched fresh from DB every request.

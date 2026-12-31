@@ -157,6 +157,23 @@ export const holdingCounts = async (userId: string) => {
   return { clients, spocs, tasks, total: clients + spocs + tasks };
 };
 
+/** holdingCounts for many people at once: three grouped queries, not three per person. The people come as a
+ *  filter, not a list of ids: 2,500 leavers' ids took longer to send than the counts take to run. */
+export const holdingCountsFor = async (who: Prisma.UserWhereInput) => {
+  const [clients, spocs, tasks] = await Promise.all([
+    prisma.clientAssignment.groupBy({ by: ["userId"], where: { user: who, endedAt: null, client: { deletedAt: null } }, _count: { _all: true } }),
+    prisma.clientSpoc.groupBy({ by: ["handlerId"], where: { handler: who, isActive: true }, _count: { _all: true } }),
+    prisma.workTask.groupBy({ by: ["assigneeId"], where: { assignee: who, status: { not: "DONE" }, client: { deletedAt: null } }, _count: { _all: true } }),
+  ]);
+  const c = new Map(clients.map((r) => [r.userId, r._count._all]));
+  const s = new Map(spocs.map((r) => [r.handlerId, r._count._all]));
+  const t = new Map(tasks.map((r) => [r.assigneeId, r._count._all]));
+  return (id: string) => {
+    const n = { clients: c.get(id) ?? 0, spocs: s.get(id) ?? 0, tasks: t.get(id) ?? 0 };
+    return { ...n, total: n.clients + n.spocs + n.tasks };
+  };
+};
+
 export interface HandOverInput {
   toUserId: string;
   /** the clients whose assignment moves (theirs → the receiver) */

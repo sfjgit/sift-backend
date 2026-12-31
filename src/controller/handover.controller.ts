@@ -9,7 +9,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import prisma from "@/utils/prisma/client";
 import { resolveScopeUserIds } from "@/services/scope.service";
-import { handOver, holdingCounts, holdings, nameOf, receiverCard, reverseItem } from "@/services/handover.service";
+import { handOver, holdingCountsFor, holdings, nameOf, receiverCard, reverseItem } from "@/services/handover.service";
 import { ApiError } from "@/utils/httpError";
 
 export const handOverBody = z.object({
@@ -33,14 +33,18 @@ const needSpocAssign = (req: Request) => {
 // imported without a login (listed apart, not counted as a leaver)
 export const pendingHandovers = async (req: Request, res: Response) => {
   const ids = await resolveScopeUserIds(req.user, req.scope!);
-  const left = await prisma.user.findMany({
-    where: { isActive: false, ...(ids && { id: { in: ids } }) },
-    select: { id: true, firstName: true, lastName: true, email: true, updatedAt: true, teamLead: { select: { id: true, firstName: true, lastName: true } } },
-    orderBy: { updatedAt: "desc" },
-  });
+  const who = { isActive: false, ...(ids && { id: { in: ids } }) };
+  const [left, countsOf] = await Promise.all([
+    prisma.user.findMany({
+      where: who,
+      select: { id: true, firstName: true, lastName: true, email: true, updatedAt: true, teamLead: { select: { id: true, firstName: true, lastName: true } } },
+      orderBy: { updatedAt: "desc" },
+    }),
+    holdingCountsFor(who),
+  ]);
   const rows = [];
   for (const u of left) {
-    const c = await holdingCounts(u.id);
+    const c = countsOf(u.id);
     // CASPA staff imported without a login ("Legacy user 4201", …@legacy.sfjbs.invalid) never left —
     // their work just has no active owner yet; the page lists them apart
     if (c.total) rows.push({ ...u, name: nameOf(u), counts: c, placeholder: u.email.endsWith("@legacy.sfjbs.invalid") });

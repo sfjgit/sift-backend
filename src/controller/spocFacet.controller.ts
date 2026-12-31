@@ -54,7 +54,11 @@ export const facetQuery = listSpocsQuery.extend({
 const LIMIT = 300;
 /** the select keys are dynamic, so Prisma cannot type the rows; read them back by name */
 const pick = (t: Record<string, unknown>[], col: string) => t.map((r) => ({ clientId: String(r.clientId), v: r[col] }));
-const CHUNK = 5000;
+// up to this many clients are asked for by id; more, and the whole column is read in one go and matched
+// here (19 trips of 5,000 ids each took ~30 s for all 92k clients)
+const BY_ID = 5000;
+
+const someClients = (n: Map<string, number>) => (n.size > BY_ID ? {} : { clientId: { in: [...n.keys()] } });
 
 /** [value, spocCount] sorted commonest first */
 const ranked = (m: Map<string, number>, limit = LIMIT) =>
@@ -89,20 +93,23 @@ const buildFacet = async (req: Request, res: Response) => {
 
   const counts = new Map<string, number>();
   // csv parts and technographics match case-insensitively, so "CSR-New" and "CSR-NEW" are one
-  // choice (the first spelling seen names it); exact-match fields keep their spellings apart
+  // choice (its commonest spelling names it); exact-match fields keep their spellings apart
   const fold = techCode !== null || key in TOKEN_COLS || key === "desig";
-  const named = new Map<string, string>();
+  const spelt = new Map<string, Map<string, number>>(); // folded → each spelling's SPOCs
   const add = (v: unknown, n: number) => {
     if (v === null || v === undefined) return;
     let s = String(v).replace(/\s+/g, " ").trim();
     if (!s) return;
     if (fold) {
       const k = s.toLowerCase();
-      if (!named.has(k)) named.set(k, s);
-      s = named.get(k)!;
+      const by = spelt.get(k) ?? spelt.set(k, new Map()).get(k)!;
+      by.set(s, (by.get(s) ?? 0) + n);
+      s = k;
     }
     counts.set(s, (counts.get(s) ?? 0) + n);
   };
+  const byName = () =>
+    fold ? new Map([...counts].map(([k, n]) => [ranked(spelt.get(k)!, 1)[0]!.value, n] as const)) : counts;
 
   if (key === "desig") {
     // every designation in use (people search this list, so it is long), the ★ priority
@@ -114,7 +121,7 @@ const buildFacet = async (req: Request, res: Response) => {
     for (const r of rows) add(r.designation, r._count._all);
     const data = [
       { value: DES_PRIORITY_TOKEN, label: "★ Priority designations (P1–P4)", count: prio },
-      ...ranked(counts, 3000),
+      ...ranked(byName(), 3000),
     ];
     return res.json({ success: true, data });
   } else if (isSpocField(key)) {
@@ -124,14 +131,17 @@ const buildFacet = async (req: Request, res: Response) => {
     // CASPA's "All Assigned CSR": the client's current Assigned Sales; a client's SPOCs count for each of them
     const perClient = await prisma.clientSpoc.groupBy({ by: ["clientId"], where, _count: { _all: true } });
     const n = new Map(perClient.map((r) => [r.clientId, r._count._all]));
-    const ids = [...n.keys()];
-    for (let i = 0; i < ids.length; i += CHUNK) {
-      const rows = await prisma.clientAssignment.findMany({
-        where: { endedAt: null, role: "SALES", clientId: { in: ids.slice(i, i + CHUNK) } },
-        select: { clientId: true, userId: true },
-        distinct: ["clientId", "userId"],
-      });
-      for (const r of rows) add(r.userId, n.get(r.clientId) ?? 0);
+    const rows = await prisma.clientAssignment.findMany({
+      where: { endedAt: null, role: "SALES", ...someClients(n) },
+      select: { clientId: true, userId: true },
+    });
+    const seen = new Set<string>(); // one person can hold two open SALES rows on a client
+    for (const r of rows) {
+      const pair = `${r.clientId}:${r.userId}`;
+      const c = n.get(r.clientId);
+      if (!c || seen.has(pair)) continue;
+      seen.add(pair);
+      add(r.userId, c);
     }
   } else if (key === "distance") {
     const rows = await prisma.clientSpoc.groupBy({ by: ["distanceKm"], where: { AND: [where, { distanceKm: { not: null } }] }, _count: { _all: true } });
@@ -147,45 +157,31 @@ const buildFacet = async (req: Request, res: Response) => {
     // per client, then summed: a client attribute counts every SPOC of that client
     const perClient = await prisma.clientSpoc.groupBy({ by: ["clientId"], where, _count: { _all: true } });
     const n = new Map(perClient.map((r) => [r.clientId, r._count._all]));
-    const ids = [...n.keys()];
-    const split = fold;
-
-    for (let i = 0; i < ids.length; i += CHUNK) {
-      const chunk = ids.slice(i, i + CHUNK);
-      let rows: { clientId: string; v: unknown }[] = [];
-      if (techCode) {
-        const t = await prisma.clientTechnology.findMany({
-          where: { clientId: { in: chunk }, category: { code: techCode } },
-          select: { clientId: true, details: true },
-        });
-        rows = t.map((r) => ({ clientId: r.clientId, v: r.details }));
-      } else if (isClientField(key)) {
-        const [src, col] = CLIENT_FIELDS[key];
-        if (src === "loc") {
-          const t = await prisma.clientLocation.findMany({
-            where: { clientId: { in: chunk }, isPrimary: true, [col]: { not: null } },
-            select: { clientId: true, [col]: true },
-          });
-          rows = pick(t as unknown as Record<string, unknown>[], col);
-        } else if (src === "csr") {
-          const t = await prisma.clientCsr.findMany({
-            where: { clientId: { in: chunk }, [col]: { not: null } },
-            select: { clientId: true, [col]: true },
-          });
-          rows = pick(t as unknown as Record<string, unknown>[], col);
-        } else {
-          const t = await prisma.clientCompany.findMany({
-            where: { clientId: { in: chunk }, [col]: { not: null } },
-            select: { clientId: true, [col]: true },
-          });
-          rows = pick(t as unknown as Record<string, unknown>[], col);
-        }
-      }
-      for (const r of rows) {
-        const c = n.get(r.clientId) ?? 0;
-        if (split) for (const part of new Set(tokens(String(r.v ?? "")))) add(part, c);
-        else add(r.v, c);
-      }
+    const among = someClients(n);
+    let rows: { clientId: string; v: unknown }[] = [];
+    if (techCode) {
+      const t = await prisma.clientTechnology.findMany({
+        where: { ...among, category: { code: techCode } },
+        select: { clientId: true, details: true },
+      });
+      rows = t.map((r) => ({ clientId: r.clientId, v: r.details }));
+    } else if (isClientField(key)) {
+      const [src, col] = CLIENT_FIELDS[key];
+      const has = { ...among, [col]: { not: null } };
+      const select = { clientId: true, [col]: true };
+      const t =
+        src === "loc"
+          ? await prisma.clientLocation.findMany({ where: { ...has, isPrimary: true }, select })
+          : src === "csr"
+            ? await prisma.clientCsr.findMany({ where: has, select })
+            : await prisma.clientCompany.findMany({ where: has, select });
+      rows = pick(t as unknown as Record<string, unknown>[], col);
+    }
+    for (const r of rows) {
+      const c = n.get(r.clientId);
+      if (!c) continue; // a client outside the view
+      if (fold) for (const part of new Set(tokens(String(r.v ?? "")))) add(part, c);
+      else add(r.v, c);
     }
   }
 
@@ -201,6 +197,6 @@ const buildFacet = async (req: Request, res: Response) => {
     const names = new Map(users.map((u) => [u.id, [u.firstName, u.lastName].filter(Boolean).join(" ")]));
     return res.json({ success: true, data: data.map((d) => ({ ...d, label: names.get(d.value) || "Former user" })) });
   }
-  res.json({ success: true, data: ranked(counts) });
+  res.json({ success: true, data: ranked(byName()) });
 };
 

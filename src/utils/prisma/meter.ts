@@ -12,8 +12,11 @@ import type { Request, Response, NextFunction } from "express";
 type Meter = { count: number; ms: number };
 const store = new AsyncLocalStorage<Meter>();
 
+// set SLOW_QUERY_MS to see which single queries are slow (off by default)
+const SLOW_QUERY_MS = Number(process.env.SLOW_QUERY_MS ?? Infinity);
+
 /** called by the Prisma extension around every query */
-export const metered = async <T>(run: () => Promise<T>): Promise<T> => {
+export const metered = async <T>(run: () => Promise<T>, what: () => string): Promise<T> => {
   const m = store.getStore();
   if (!m) return run();
   const t = performance.now();
@@ -21,7 +24,9 @@ export const metered = async <T>(run: () => Promise<T>): Promise<T> => {
     return await run();
   } finally {
     m.count++;
-    m.ms += performance.now() - t;
+    const ms = performance.now() - t;
+    m.ms += ms;
+    if (ms > SLOW_QUERY_MS) console.warn(`[query] ${ms.toFixed(0)}ms ${what()}`);
   }
 };
 

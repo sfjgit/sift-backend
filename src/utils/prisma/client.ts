@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from "@prisma/client";
 import { scopeArgs } from "./tenant";
 import { isTracked, trackedWrite, WRITE_OPS } from "./changes";
+import { inTurn } from "./heavy";
 import { metered } from "./meter";
 
 // Neon closes idle connections and suspends an idle database; the first query
@@ -35,10 +36,11 @@ const base = new PrismaClient();
 // get the connection-drop retry
 const prisma = base.$extends({
   query: {
+    $queryRaw: ({ args, query }) => inTurn(() => metered(() => query(args), () => `raw ${args.sql.replace(/\s+/g, " ").trim().slice(0, 90)}`)),
     $allModels: {
       async $allOperations({ model, operation, args: raw, query: run }) {
         const args = scopeArgs(model, operation, raw) as typeof raw;
-        const query = (a: typeof args) => metered(() => run(a));
+        const query = (a: typeof args) => inTurn(() => metered(() => run(a), () => `${model}.${operation} by ${Object.keys(args ?? {}).join(",")}`));
         // every write keeps what it changed (recycle bin & undo — ./changes.ts)
         if (WRITE_OPS.has(operation) && isTracked(model))
           return trackedWrite(base, model!, operation, args as Record<string, unknown>, (a) => query(a as typeof args));

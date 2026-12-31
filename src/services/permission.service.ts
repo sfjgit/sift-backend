@@ -42,13 +42,24 @@ const buildRoleMap = async (roleId: string): Promise<PermissionMap> => {
   return map;
 };
 
+const roleLoading = new Map<string, Promise<PermissionMap>>();
 const getRoleMap = async (roleId: string): Promise<PermissionMap> => {
   const cached = roleCache.get(roleId);
   if (cached && cached.expiresAt > Date.now()) return cached.map;
 
-  const map = await buildRoleMap(roleId);
-  roleCache.set(roleId, { map, expiresAt: Date.now() + CACHE_TTL_MS });
-  return map;
+  // requests that arrive together share one lookup
+  let p = roleLoading.get(roleId);
+  if (!p) {
+    p = buildRoleMap(roleId).then((map) => {
+      // busted meanwhile: answer, but don't keep the older map
+      if (roleLoading.get(roleId) === p) roleCache.set(roleId, { map, expiresAt: Date.now() + CACHE_TTL_MS });
+      return map;
+    }).finally(() => {
+      if (roleLoading.get(roleId) === p) roleLoading.delete(roleId);
+    });
+    roleLoading.set(roleId, p);
+  }
+  return p;
 };
 
 export const getUserPermissionMap = (
@@ -58,4 +69,5 @@ export const getUserPermissionMap = (
 
 export const bustRolePermissionCache = (roleId: string) => {
   roleCache.delete(roleId);
+  roleLoading.delete(roleId);
 };

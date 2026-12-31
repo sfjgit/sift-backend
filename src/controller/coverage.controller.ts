@@ -270,7 +270,7 @@ export async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Pris
   // is a hashed semi-join, not a scan of the array per row.
   if (q.f) {
     // The chips and pills keep big slices ("No email" is 157k SPOCs): shipping those ids costs
-    // ~20 s. They are plain column tests, so they are written as SQL here instead — and that is
+    // ~20 s, and so do the plain dropdowns (Karnataka: 32k). They are written as SQL here instead — and that is
     // only trusted when it counts exactly what the list's own filter counts; otherwise the ids.
     const fast = chipSql(q.f);
     if (fast) {
@@ -290,8 +290,18 @@ export async function spocSliceSql(req: Request, q: CoverageQuery): Promise<Pris
   return finishSlice(and, q);
 }
 
-/** the chip / pill filters as SQL, or null when f holds anything else (see spoc.controller contactChips) */
-const CHIP_KEYS = new Set(["missing", "has", "leadStage", "callPriority"]);
+/** the filters that are plain tests, as SQL (same rules as spoc.controller chipWhere / contactChips / spocListWhere),
+ *  or null when f holds anything else */
+// "is one of" on the SPOC's own row, on its client's registration, on the client's primary address
+const SPOC_IN = [
+  "district", "city", "pincode", "seniority", "salesStatusId", "sourceId", "roleCategoryId", "decisionAuthorityId",
+  "orgTypeId", "revenueBandId", "handlerId", "emailStatus",
+] as const;
+const REG_IN = { clientCategoryId: "categoryId", industryId: "industryId", employeeSizeId: "employeeSizeId" } as const;
+const LOC_IN = { cState: "state", cDistrict: "district", cPincode: "pincode", cCountry: "country" } as const;
+const CHIP_KEYS = new Set<string>([
+  "missing", "has", "leadStage", "callPriority", "state", "search", ...SPOC_IN, ...Object.keys(REG_IN), ...Object.keys(LOC_IN),
+]);
 const CHIP_COL: Record<string, string> = { email: "email", phone: "phone", linkedin: "linkedinUrl", designation: "designation" };
 function chipSql(f: string): Prisma.Sql[] | null {
   const raw = new URLSearchParams(f);
@@ -311,6 +321,28 @@ function chipSql(f: string): Prisma.Sql[] | null {
   }
   if (q.leadStage?.length) out.push(Prisma.sql`s."leadStage"::text = ANY(${q.leadStage as string[]})`);
   if (q.callPriority !== undefined) out.push(Prisma.sql`s."callPriority" = ${q.callPriority}`);
+  const oneOf = (alias: "s" | "r" | "l", column: string, values: readonly string[]) =>
+    Prisma.sql`${Prisma.raw(`${alias}."${column}"`)}::text = ANY(${[...values]})`;
+  for (const k of SPOC_IN) if (q[k]?.length) out.push(oneOf("s", k, q[k]!));
+  if (q.state?.length) {
+    // "Not recorded" = the blank bar of the states chart
+    const named = oneOf("s", "state", q.state.filter((v) => v !== "Not recorded"));
+    out.push(q.state.includes("Not recorded") ? Prisma.sql`(${named} OR s.state IS NULL)` : named);
+  }
+  const reg = Object.entries(REG_IN).flatMap(([k, col]) => {
+    const v = q[k as keyof typeof REG_IN];
+    return v?.length ? [oneOf("r", col, v)] : [];
+  });
+  if (reg.length) out.push(Prisma.sql`c.id IN (SELECT r."clientId" FROM "ClientRegistration" r WHERE ${Prisma.join(reg, " AND ")})`);
+  const loc = Object.entries(LOC_IN).flatMap(([k, col]) => {
+    const v = q[k as keyof typeof LOC_IN];
+    return v?.length ? [oneOf("l", col, v)] : [];
+  });
+  if (loc.length) out.push(Prisma.sql`c.id IN (SELECT l."clientId" FROM "ClientLocation" l WHERE l."isPrimary" AND ${Prisma.join(loc, " AND ")})`);
+  for (const word of (q.search ?? "").split(/\s+/).filter(Boolean).slice(0, 8)) {
+    const like = `%${word}%`;
+    out.push(Prisma.sql`(s."firstName" ILIKE ${like} OR s."lastName" ILIKE ${like} OR s.email ILIKE ${like} OR s.designation ILIKE ${like} OR c.name ILIKE ${like})`);
+  }
   return out;
 }
 
@@ -345,85 +377,90 @@ function finishSlice(and: Prisma.Sql[], q: CoverageQuery): Prisma.Sql {
 
 async function spocOnePass(where: Prisma.Sql): Promise<SpocOnePass> {
   const rows = await prisma.$queryRaw<SpocOnePass[]>`
+    -- the rows are read once and every plain figure is counted in that one pass (one scan per figure took 2 s);
+    -- distinct things (addresses, numbers, clients) are grouped first, which also saves the big sorts;
+    -- "has a task / replied / …" is an IN list on purpose: read once, where EXISTS here looked it up per SPOC
     WITH scoped AS (
       SELECT s.id, s.email, s.phone, s."linkedinUrl", s."clientId", s."leadStage", s."callPriority", s."callStatus"
       FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
       WHERE ${where}
+    ), em AS (
+      SELECT email, COUNT(*) AS n FROM scoped WHERE email IS NOT NULL AND email <> '' GROUP BY 1
     ), dup AS (
-      SELECT lower(btrim(email)) AS e, COUNT(*) AS n FROM scoped
-      WHERE email IS NOT NULL AND email <> '' GROUP BY 1 HAVING COUNT(*) > 1
+      SELECT SUM(n) AS n FROM em GROUP BY lower(btrim(email)) HAVING SUM(n) > 1
     ), mob AS (
       -- SL3, CASPA getMobileStats: a number = its last 10 digits after cleaning
-      SELECT right(regexp_replace(phone, '[^0-9]', '', 'g'), 10) AS m FROM scoped
-      WHERE length(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g')) >= 10
-    ), dupmob AS (
-      SELECT m, COUNT(*) AS n FROM mob GROUP BY 1 HAVING COUNT(*) > 1
-    ), asg AS (
+      SELECT right(d, 10) AS m, SUM(n) AS n
+      FROM (SELECT regexp_replace(phone, '[^0-9]', '', 'g') AS d, COUNT(*) AS n FROM scoped WHERE phone <> '' GROUP BY phone) x
+      WHERE length(d) >= 10 GROUP BY 1
+    ), cl AS (
       -- SL2, CASPA getAssignEmpStats: a client is "assigned" when someone is on it right now
-      SELECT sc.id, sc."clientId",
-        EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = sc."clientId" AND a."endedAt" IS NULL) AS on_it
-      FROM scoped sc
+      SELECT g.n, EXISTS (SELECT 1 FROM "ClientAssignment" a WHERE a."clientId" = g."clientId" AND a."endedAt" IS NULL) AS on_it
+      FROM (SELECT "clientId", COUNT(*) AS n FROM scoped GROUP BY 1) g
     ), leadstage AS (
       -- the Leads board's DERIVED stage (leads.controller getLeads), so the dashboard's
       -- Pre-MQL / MQL / SQL counts match the board those buttons now open: a SPOC is a lead
       -- when it replied to a campaign, was staged by hand, or was added by hand; a booked
       -- meeting makes it MQL, a closed deal / shared MoU makes it SQL; a higher hand-set stage wins.
-      SELECT sc.id,
+      SELECT
         CASE WHEN
-             EXISTS (SELECT 1 FROM "CampaignRecipient" r WHERE r."spocId" = sc.id AND r."repliedAt" IS NOT NULL)
+             sc.id IN (SELECT "spocId" FROM "CampaignRecipient" WHERE "repliedAt" IS NOT NULL AND "spocId" IS NOT NULL)
           OR sc."leadStage" <> 'NONE'
-          OR EXISTS (SELECT 1 FROM "PreMqlEntry" p WHERE p."spocId" = sc.id AND p."deletedAt" IS NULL)
+          OR sc.id IN (SELECT "spocId" FROM "PreMqlEntry" WHERE "deletedAt" IS NULL AND "spocId" IS NOT NULL)
         THEN
           CASE
             WHEN sc."leadStage" = 'SQL'
-              OR EXISTS (
-                SELECT 1 FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
-                WHERE t."spocId" = sc.id AND t.kind = 'MEETING'
+              OR sc.id IN (
+                SELECT t."spocId" FROM "WorkTask" t JOIN "MeetingDetail" m ON m."taskId" = t.id
+                WHERE t."spocId" IS NOT NULL AND t.kind = 'MEETING'
                   AND ((m."proposalStatus" ~* '(deal\\s*(completed|closed)|closed\\s*won|won)'
                         AND m."proposalStatus" !~* 'lost') OR m."mouShared" = true))
               THEN 'SQL'
             WHEN sc."leadStage" = 'MQL'
-              OR EXISTS (SELECT 1 FROM "WorkTask" t WHERE t."spocId" = sc.id AND t.kind = 'MEETING')
+              OR sc.id IN (SELECT "spocId" FROM "WorkTask" WHERE kind = 'MEETING' AND "spocId" IS NOT NULL)
               THEN 'MQL'
             ELSE 'PRE_MQL'
           END
         END AS stage
       FROM scoped sc
+    ), plain AS (
+      SELECT
+        COUNT(*)::int AS total,
+        (COUNT(*) FILTER (WHERE email IS NOT NULL AND email <> ''))::int AS with_email,
+        (COUNT(*) FILTER (WHERE phone IS NOT NULL AND phone <> ''))::int AS with_phone,
+        (COUNT(*) FILTER (WHERE "linkedinUrl" IS NOT NULL AND "linkedinUrl" <> ''))::int AS with_li,
+        (COUNT(*) FILTER (WHERE email IS NOT NULL AND email <> '' AND phone IS NOT NULL AND phone <> ''))::int AS both,
+        (COUNT(*) FILTER (WHERE email IS NULL OR email = '' OR phone IS NULL OR phone = '' OR "linkedinUrl" IS NULL OR "linkedinUrl" = ''))::int AS any_gap,
+        (COUNT(*) FILTER (WHERE phone IS NULL OR btrim(phone) = ''))::int AS blank_mobs,
+        (COUNT(*) FILTER (WHERE "callPriority" = true))::int AS call_priority,
+        -- "worked" = CASPA's b2ispoc_workedCond: a call status, a comment, a task or call history.
+        -- Same rule as spocClientFilters.workedSpoc, which the chip filters with.
+        (COUNT(*) FILTER (WHERE
+             x."callStatus" IS NOT NULL
+          OR x.id IN (SELECT "spocId" FROM "WorkTask" WHERE "spocId" IS NOT NULL)
+          OR x.id IN (SELECT "spocId" FROM "ClientNote" WHERE "spocId" IS NOT NULL)
+          OR x.id IN (SELECT "spocId" FROM "SpocCallEvent" WHERE "spocId" IS NOT NULL)))::int AS worked,
+        (COUNT(*) FILTER (WHERE
+          x.id IN (SELECT "spocId" FROM "CampaignRecipient" WHERE "sentAt" IS NOT NULL AND "spocId" IS NOT NULL)))::int AS wa_sent,
+        -- SL2, CASPA getCallStatusStats
+        (COUNT(*) FILTER (WHERE "callStatus" IS NOT NULL))::int AS with_call_status
+      FROM scoped x
     )
-    SELECT
-      (SELECT COUNT(*) FROM scoped)::int AS total,
-      (SELECT COUNT(*) FROM scoped WHERE email IS NOT NULL AND email <> '')::int AS with_email,
-      (SELECT COUNT(*) FROM scoped WHERE phone IS NOT NULL AND phone <> '')::int AS with_phone,
-      (SELECT COUNT(*) FROM scoped WHERE "linkedinUrl" IS NOT NULL AND "linkedinUrl" <> '')::int AS with_li,
-      (SELECT COUNT(*) FROM scoped WHERE email IS NOT NULL AND email <> '' AND phone IS NOT NULL AND phone <> '')::int AS both,
-      (SELECT COUNT(*) FROM scoped WHERE email IS NULL OR email = '' OR phone IS NULL OR phone = '' OR "linkedinUrl" IS NULL OR "linkedinUrl" = '')::int AS any_gap,
-      (SELECT COUNT(DISTINCT email) FROM scoped WHERE email IS NOT NULL AND email <> '')::int AS unique_emails,
-      (SELECT COUNT(DISTINCT m) FROM mob)::int AS unique_mobiles,
-      (SELECT COUNT(*) FROM dupmob)::int AS dup_mobs,
-      (SELECT COALESCE(SUM(n), 0) FROM dupmob)::int AS dup_mob_rows,
-      (SELECT COUNT(*) FROM scoped WHERE phone IS NULL OR btrim(phone) = '')::int AS blank_mobs,
-      (SELECT COUNT(DISTINCT "clientId") FROM scoped)::int AS clients_covered,
-      (SELECT COUNT(*) FROM dup)::int AS dup_addrs,
-      (SELECT COALESCE(SUM(n), 0) FROM dup)::int AS dup_rows,
-      (SELECT COUNT(*) FROM leadstage WHERE stage = 'PRE_MQL')::int AS pre_mql,
-      (SELECT COUNT(*) FROM leadstage WHERE stage = 'MQL')::int AS mql,
-      (SELECT COUNT(*) FROM leadstage WHERE stage = 'SQL')::int AS sql_,
-      (SELECT COUNT(*) FROM scoped WHERE "callPriority" = true)::int AS call_priority,
-      -- "worked" = CASPA's b2ispoc_workedCond: a call status, a comment, a task or call history.
-      -- Same rule as spocClientFilters.workedSpoc, which the chip filters with.
-      (SELECT COUNT(*) FROM scoped x WHERE
-           x."callStatus" IS NOT NULL
-        OR EXISTS (SELECT 1 FROM "WorkTask"       t WHERE t."spocId" = x.id)
-        OR EXISTS (SELECT 1 FROM "ClientNote"     n WHERE n."spocId" = x.id)
-        OR EXISTS (SELECT 1 FROM "SpocCallEvent"  e WHERE e."spocId" = x.id))::int AS worked,
-      (SELECT COUNT(*) FROM scoped x WHERE
-        EXISTS (SELECT 1 FROM "CampaignRecipient" r WHERE r."spocId" = x.id AND r."sentAt" IS NOT NULL))::int AS wa_sent,
-      (SELECT COUNT(DISTINCT "clientId") FROM asg WHERE on_it)::int AS clients_assigned,
-      (SELECT COUNT(DISTINCT "clientId") FROM asg WHERE NOT on_it)::int AS clients_unassigned,
-      (SELECT COUNT(*) FROM asg WHERE on_it)::int AS spocs_assigned,
-      (SELECT COUNT(*) FROM asg WHERE NOT on_it)::int AS spocs_unassigned,
-      -- SL2, CASPA getCallStatusStats
-      (SELECT COUNT(*) FROM scoped WHERE "callStatus" IS NOT NULL)::int AS with_call_status`;
+    SELECT plain.*, e.*, d.*, m.*, k.*, l.*
+      FROM plain,
+        (SELECT COUNT(*)::int AS unique_emails FROM em) e,
+        (SELECT COUNT(*)::int AS dup_addrs, COALESCE(SUM(n), 0)::int AS dup_rows FROM dup) d,
+        (SELECT COUNT(*)::int AS unique_mobiles,
+                (COUNT(*) FILTER (WHERE n > 1))::int AS dup_mobs,
+                COALESCE(SUM(n) FILTER (WHERE n > 1), 0)::int AS dup_mob_rows FROM mob) m,
+        (SELECT COUNT(*)::int AS clients_covered,
+                (COUNT(*) FILTER (WHERE on_it))::int AS clients_assigned,
+                (COUNT(*) FILTER (WHERE NOT on_it))::int AS clients_unassigned,
+                COALESCE(SUM(n) FILTER (WHERE on_it), 0)::int AS spocs_assigned,
+                COALESCE(SUM(n) FILTER (WHERE NOT on_it), 0)::int AS spocs_unassigned FROM cl) k,
+        (SELECT (COUNT(*) FILTER (WHERE stage = 'PRE_MQL'))::int AS pre_mql,
+                (COUNT(*) FILTER (WHERE stage = 'MQL'))::int AS mql,
+                (COUNT(*) FILTER (WHERE stage = 'SQL'))::int AS sql_ FROM leadstage) l`;
   // the aggregate always yields exactly one row; the fallback is for the type only
   return (
     rows[0] ?? {
@@ -444,7 +481,7 @@ export interface Breakdown {
   clients: number;
 }
 interface BreakdownRow extends Breakdown {
-  dim: "category" | "state" | "call";
+  dim: "category" | "state" | "call" | "bu" | "sl";
 }
 
 /**
@@ -452,41 +489,46 @@ interface BreakdownRow extends Breakdown {
  * Both come back in ONE round trip (Neon is ~190 ms away, so a second query costs more than the
  * work it does) and from the same slice as the cards, so the bars always add up to the headline.
  */
-async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdown[]; byState: Breakdown[]; byCallStatus: Breakdown[] }> {
+async function spocBreakdowns(where: Prisma.Sql): Promise<{ byCategory: Breakdown[]; byState: Breakdown[]; byCallStatus: Breakdown[]; byBu: Breakdown[]; bySl: Breakdown[] }> {
   const rows = await prisma.$queryRaw<BreakdownRow[]>`
     WITH scoped AS (
-      SELECT s.id, s.state, s."clientId", s."callStatus"
+      SELECT s.id, s.state, s."clientId", s."callStatus", s."businessUnitId", s."serviceLineId"
       FROM "ClientSpoc" s JOIN "Client" c ON c.id = s."clientId"
       WHERE ${where}
+    )
+    , per AS (
+      -- one row per client first: "how many clients" is then a plain count, not a sort of every SPOC
+      SELECT "clientId", COUNT(*) AS n FROM scoped GROUP BY 1
+    ), st AS (
+      SELECT COALESCE(NULLIF(btrim(state), ''), 'Not recorded') AS label, "clientId", COUNT(*) AS n FROM scoped GROUP BY 1, 2
     )
     SELECT 'category' AS dim,
            COALESCE(l.id, '') AS key,
            COALESCE(NULLIF(btrim(l.label), ''), 'Uncategorised') AS label,
-           COUNT(*)::int AS spocs,
-           COUNT(DISTINCT sc."clientId")::int AS clients
-      FROM scoped sc
-      LEFT JOIN "ClientRegistration" r ON r."clientId" = sc."clientId"
+           SUM(per.n)::int AS spocs,
+           COUNT(*)::int AS clients
+      FROM per
+      LEFT JOIN "ClientRegistration" r ON r."clientId" = per."clientId"
       LEFT JOIN "Lookup" l ON l.id = r."categoryId"
      GROUP BY 1, 2, 3
     UNION ALL
-    SELECT 'state',
-           COALESCE(NULLIF(btrim(sc.state), ''), 'Not recorded'),
-           COALESCE(NULLIF(btrim(sc.state), ''), 'Not recorded'),
-           COUNT(*)::int,
-           COUNT(DISTINCT sc."clientId")::int
-      FROM scoped sc
-     GROUP BY 1, 2, 3
+    SELECT 'state', label, label, SUM(n)::int, COUNT(*)::int FROM st GROUP BY 1, 2, 3
     UNION ALL
     -- SL2: one bar per call outcome (CASPA's call-status breakdown); SPOCs with none are the card's "no status"
     SELECT 'call', sc."callStatus"::text, sc."callStatus"::text, COUNT(*)::int, COUNT(DISTINCT sc."clientId")::int
       FROM scoped sc WHERE sc."callStatus" IS NOT NULL
      GROUP BY 1, 2, 3
-     ORDER BY 4 DESC`;
+    UNION ALL
+    -- the business unit / service line split (names are added by the caller; clients is not used)
+    SELECT 'bu', "businessUnitId", "businessUnitId", COUNT(*)::int, 0 FROM scoped GROUP BY 1, 2, 3
+    UNION ALL
+    SELECT 'sl', "serviceLineId", "serviceLineId", COUNT(*)::int, 0 FROM scoped GROUP BY 1, 2, 3
+     ORDER BY 4 DESC, 3`;
 
   const take = (dim: BreakdownRow["dim"], n = 12) =>
     rows.filter((r) => r.dim === dim).slice(0, n)
       .map(({ key, label, spocs, clients }) => ({ key, label, spocs, clients }));
-  return { byCategory: take("category"), byState: take("state"), byCallStatus: take("call", 20) };
+  return { byCategory: take("category"), byState: take("state"), byCallStatus: take("call", 20), byBu: take("bu", 500), bySl: take("sl", 500) };
 }
 
 // ── GET /dashboard/coverage
@@ -513,11 +555,9 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
 
   const [
     stats,
-    breakdowns,
+    { byBu, bySl, ...breakdowns },
     totalClients,
     clientsWithSpoc,
-    byBusinessUnit,
-    byServiceLine,
     csrAgg,
     csrTop,
     withPrograms,
@@ -535,8 +575,6 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
     spocBreakdowns(sliceSql),
     prisma.client.count({ where: clients }),
     prisma.client.count({ where: { ...clients, spocs: { some: spocs } } }),
-    prisma.clientSpoc.groupBy({ by: ["businessUnitId"], where: spocs, _count: true }),
-    prisma.clientSpoc.groupBy({ by: ["serviceLineId"], where: spocs, _count: true }),
     // CSR spend — the headline figure CASPA leads with (latestSpentRs is the maintained snapshot)
     prisma.clientCsr.aggregate({
       where: { client: clients, latestSpentRs: { not: null } },
@@ -577,11 +615,11 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
   // names for the ids the group-bys came back with
   const [bus, sls] = await Promise.all([
     prisma.businessUnit.findMany({
-      where: { id: { in: byBusinessUnit.map((r) => r.businessUnitId) } },
+      where: { id: { in: byBu.map((r) => r.key) } },
       select: { id: true, name: true, code: true },
     }),
     prisma.serviceLine.findMany({
-      where: { id: { in: byServiceLine.map((r) => r.serviceLineId) } },
+      where: { id: { in: bySl.map((r) => r.key) } },
       select: { id: true, name: true, code: true },
     }),
   ]);
@@ -669,20 +707,20 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
       },
       // the two mini charts beside the cards — same slice as every figure above
       breakdowns,
-      byBusinessUnit: byBusinessUnit
+      byBusinessUnit: byBu
         .map((r) => ({
-          id: r.businessUnitId,
-          label: bus.find((b) => b.id === r.businessUnitId)?.name ?? "Not set",
-          code: bus.find((b) => b.id === r.businessUnitId)?.code ?? null,
-          spocs: r._count as number,
+          id: r.key,
+          label: bus.find((b) => b.id === r.key)?.name ?? "Not set",
+          code: bus.find((b) => b.id === r.key)?.code ?? null,
+          spocs: r.spocs,
         }))
         .sort((a, b) => b.spocs - a.spocs),
-      byServiceLine: byServiceLine
+      byServiceLine: bySl
         .map((r) => ({
-          id: r.serviceLineId,
-          label: sls.find((s) => s.id === r.serviceLineId)?.name ?? "Not set",
-          code: sls.find((s) => s.id === r.serviceLineId)?.code ?? null,
-          spocs: r._count as number,
+          id: r.key,
+          label: sls.find((s) => s.id === r.key)?.name ?? "Not set",
+          code: sls.find((s) => s.id === r.key)?.code ?? null,
+          spocs: r.spocs,
         }))
         .sort((a, b) => b.spocs - a.spocs),
   };
