@@ -34,44 +34,13 @@
 //   district_spend                                  NO sift equivalent (no district-wise CSR spend is kept) → always []
 //   ptplPrior: tbl_spoc_ptpl_store, tbl_campaign_log PersonalTemplate of the client; CampaignRecipient FRESH rows of the client
 
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
 import prisma from "@/utils/prisma/client";
 import logger from "@/utils/logger";
+import { askClaude, mailClient, parseReply, PersonalMailError, PTPL_DEFAULT_MODEL, PTPL_MODELS, type Cost } from "@/services/ai/mailClaude";
 
 // ── constants (L5650–5680) ───────────────────────────────────────────────────
 
-/** models the page may pick: label, USD per 1M tokens (input, output, cache read, cache write), fallback model */
-export const PTPL_MODELS: Record<
-  string,
-  { label: string; inPer1M: number; outPer1M: number; cacheReadPer1M: number; cacheWritePer1M: number; fallback: string }
-> = {
-  "claude-haiku-5-5": {
-    label: "Claude Haiku 5.5 - cheapest, fast (default)",
-    inPer1M: 0.1,
-    outPer1M: 0.5,
-    cacheReadPer1M: 0.01,
-    cacheWritePer1M: 0.125,
-    fallback: "claude-sonnet-5-5",
-  },
-  "claude-sonnet-5-5": {
-    label: "Claude Sonnet 5.5 - better writing, about 20x Haiku",
-    inPer1M: 2.0,
-    outPer1M: 10.0,
-    cacheReadPer1M: 0.2,
-    cacheWritePer1M: 2.5,
-    fallback: "claude-haiku-5-5",
-  },
-  "claude-opus-5-5": {
-    label: "Claude Opus 5.5 - best quality, most expensive",
-    inPer1M: 4.0,
-    outPer1M: 20.0,
-    cacheReadPer1M: 0.2,
-    cacheWritePer1M: 5.0,
-    fallback: "claude-sonnet-5-5",
-  },
-};
-/** B2I_PTPL_MODEL — the default on the page (user 3 Nov 2026) */
-export const PTPL_DEFAULT_MODEL = "claude-haiku-5-5";
 /** B2I_PTPL_FALLBACK — on a failed / refused reply, for a model not in PTPL_MODELS */
 const PTPL_FALLBACK = "claude-sonnet-5-5";
 const PTPL_MIN_WORDS = 150; // every email body (main + follow-ups)
@@ -1087,104 +1056,22 @@ const evaluate = (data: unknown, ctx: Ctx): Ev => {
 
 // ── Claude (L6527–6619) ──────────────────────────────────────────────────────
 
-/** CASPA B2iPtplError. key_refused = CASPA code 401: stops at once (no fallback model, no second attempt) */
-export class PersonalMailError extends Error {
-  constructor(
-    message: string,
-    readonly code: "bad_model" | "no_key" | "key_refused" | "api" = "api",
-  ) {
-    super(message);
-    this.name = "PersonalMailError";
-  }
-}
-
-type Usage = {
-  input_tokens?: number | null;
-  output_tokens?: number | null;
-  cache_read_input_tokens?: number | null;
-  cache_creation_input_tokens?: number | null;
-};
-/** b2ispoc_ptplCost: USD from usage at the model's prices (a model not in the list is priced as Opus) */
-const costOf = (model: string, u: Usage) => {
-  let p: [number, number, number, number] = [4.0, 20.0, 0.2, 5.0];
-  for (const [id, m] of Object.entries(PTPL_MODELS))
-    if (model === id || model.startsWith(`${id}-`)) p = [m.inPer1M, m.outPer1M, m.cacheReadPer1M, m.cacheWritePer1M];
-  return (
-    ((u.input_tokens ?? 0) * p[0] +
-      (u.output_tokens ?? 0) * p[1] +
-      (u.cache_read_input_tokens ?? 0) * p[2] +
-      (u.cache_creation_input_tokens ?? 0) * p[3]) /
-    1e6
-  );
-};
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-/** server-side refusal fallback: Opus / Sonnet 5.5 only, not Haiku */
-const SERVER_FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
-/** CASPA's static $serverFallback: once the API says it does not take `fallbacks`, stop sending it */
-let serverFallback = true;
-
-type Cost = { usd: number };
-/** b2ispoc_ptplRequest: one Messages API request → [decoded reply, model]; retries 429 / 408 / 409 / 5xx / network
- *  (4 tries, 2-4-8 s or retry-after); 401 / 403 = key refused. Same body as CASPA: cached system prompt, structured
- *  output (output_config json_schema) at effort medium, max_tokens 16000, server-side fallback for Opus / Sonnet. */
+/** b2ispoc_ptplRequest: one request → [decoded reply, model]; anything but a complete JSON reply is an error */
 const request = async (client: Anthropic, model: string, userText: string, cost: Cost): Promise<[unknown, string]> => {
-  const schema = JSON.parse(PTPL_SCHEMA_JSON) as Record<string, unknown>;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const withFallback = serverFallback && SERVER_FALLBACK_MODELS.has(model);
-    const params: Anthropic.Beta.Messages.MessageCreateParamsNonStreaming = {
-      model,
-      max_tokens: 16000,
-      system: [{ type: "text", text: PTPL_SYSTEM, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
-      output_config: { effort: "medium", format: { type: "json_schema", schema } },
-      ...(withFallback ? { fallbacks: "default" as const, betas: ["server-side-fallback-2026-07-01"] } : {}),
-    };
-    let resp: Anthropic.Beta.Messages.BetaMessage;
-    try {
-      resp = await client.beta.messages.create(params);
-    } catch (e) {
-      if (!(e instanceof Anthropic.APIError)) throw new PersonalMailError(`network error: ${(e as Error)?.message ?? "unknown"}`);
-      const code = e.status ?? 0;
-      const msg = e.apiMessage ?? "";
-      if (code === 400 && withFallback && /fallback/i.test(msg)) {
-        serverFallback = false;
-        attempt--;
-        continue;
-      }
-      if (code === 401 || code === 403) throw new PersonalMailError("Claude refused the key - check your Claude key", "key_refused");
-      const network = e instanceof Anthropic.APIConnectionError;
-      if (network || code === 429 || code === 408 || code === 409 || code >= 500) {
-        if (attempt === 3)
-          throw new PersonalMailError(network ? `network error: ${e.message}` : `HTTP ${code}${msg !== "" ? `: ${msg}` : ""}`);
-        let wait = Math.min(20, 2 * 2 ** attempt);
-        const ra = /^\s*(\d+)/.exec(e.headers?.get("retry-after") ?? "");
-        if (ra) wait = Math.min(30, Math.max(1, parseInt(ra[1] ?? "1", 10)));
-        await sleep(wait * 1000);
-        continue;
-      }
-      throw new PersonalMailError(`HTTP ${code}${msg !== "" ? `: ${msg}` : ""}`);
-    }
-    const usedModel = resp.model || model;
-    cost.usd += costOf(usedModel, resp.usage as Usage);
-    const stop = resp.stop_reason ?? "";
-    if (stop === "refusal") throw new PersonalMailError("the model declined");
-    if (stop === "max_tokens") throw new PersonalMailError("reply cut off at max_tokens");
-    for (const blk of resp.content) {
-      if (blk.type === "text") {
-        let data: unknown = null;
-        try {
-          data = JSON.parse(blk.text);
-        } catch {
-          data = null;
-        }
-        if (!data || typeof data !== "object") throw new PersonalMailError("reply was not valid JSON");
-        return [data, usedModel];
-      }
-    }
-    throw new PersonalMailError(`no text in the reply (stop_reason ${stop})`);
-  }
-  throw new PersonalMailError("no reply");
+  const r = await askClaude(client, {
+    model,
+    system: PTPL_SYSTEM,
+    schema: JSON.parse(PTPL_SCHEMA_JSON) as Record<string, unknown>,
+    userText,
+    maxTokens: 16000,
+  });
+  cost.usd += r.usd;
+  if (r.stop === "refusal") throw new PersonalMailError("the model declined");
+  if (r.stop === "max_tokens") throw new PersonalMailError("reply cut off at max_tokens");
+  if (r.text === "") throw new PersonalMailError(`no text in the reply (stop_reason ${r.stop})`);
+  const data = parseReply(r.text);
+  if (!data) throw new PersonalMailError("reply was not valid JSON");
+  return [data, r.model];
 };
 /** b2ispoc_ptplGenerate (email_llm.Writer.generate): the writer model, then its fallback model */
 const generate = async (client: Anthropic, userText: string, cost: Cost, first: string): Promise<[unknown, string]> => {
@@ -1397,7 +1284,7 @@ export async function writePersonalMails(opts: {
       costUsd: 0,
     };
 
-  const client = new Anthropic({ apiKey, timeout: 280_000, maxRetries: 0 });
+  const client = mailClient(apiKey);
   const cost: Cost = { usd: 0 };
   const { data, ev, err, model, attempts } = await write(client, ctx, cost, pick);
   if (data === null || ev === null || ev.structural.length) {

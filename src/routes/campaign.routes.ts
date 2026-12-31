@@ -7,7 +7,7 @@ import { campaignHistory, campaignHistoryQuery } from "@/controller/campaignHist
 import { Router } from "express";
 import {
   backupPersonalTemplates, clearPersonalTemplates, deletePersonalTemplates, getPersonalTemplate,
-  listPersonalTemplates, personalTemplateIdsBody, personalTemplatePurgeBody, personalTemplateQuery, purgePersonalTemplates,
+  listPersonalTemplates, personalTemplateIdsBody, personalTemplatePurgeBody, personalTemplateQuery, personalTemplateRegenBody, purgePersonalTemplates, regeneratePersonalTemplate,
 } from "@/controller/personalTemplate.controller";
 import { campaignContent, freshReview, freshReviewBody, campaignDetail } from "@/controller/campaignDetail.controller";
 import { z } from "zod";
@@ -46,6 +46,7 @@ router.post("/saved-templates/delete", authorize("spocs.read"), validate.body(pe
 router.post("/saved-templates/clear", authorize("spocs.read"), clearPersonalTemplates);
 router.post("/saved-templates/purge", authorize("spocs.read"), validate.body(personalTemplatePurgeBody), purgePersonalTemplates);
 router.get("/saved-templates/:id", authorize("spocs.read"), validate.params(idParams), getPersonalTemplate);
+router.post("/saved-templates/:id/regenerate", authorize("spocs.read"), validate.params(idParams), validate.body(personalTemplateRegenBody), regeneratePersonalTemplate);
 
 // CASPA 📜 Campaign History (own campaigns unless outreach.read; counted over your SPOCs)
 router.get("/history", authorize("spocs.read"), validate.query(campaignHistoryQuery), campaignHistory);

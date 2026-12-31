@@ -26,7 +26,7 @@ const STAGE_BY_NO: DocStage[] = ["FRESH", "FU1", "FU2", "FU3", "FU4", "FU5"];
 export class DocError extends Error {}
 
 // ── zip (just enough for a .docx): the central directory names each entry and where it starts
-function zipEntry(buf: Buffer, name: string): Buffer | null {
+export function zipEntry(buf: Buffer, name: string): Buffer | null {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -59,7 +59,7 @@ function zipEntry(buf: Buffer, name: string): Buffer | null {
   return null;
 }
 
-const xmlText = (s: string) =>
+export const xmlText = (s: string) =>
   s
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")

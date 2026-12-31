@@ -6,6 +6,7 @@
 // written — and paid for — twice.
 //   list            the saved templates you may see (yours; every one for admins), under the workspace filters
 //                   (CASPA: segment tab, SPOC By, Assigned CSR; ?nofilter=1 = none), newest first
+//   regenerate      "Regenerate this mail": one mail of a KaaS set written again with your own Claude key, saved in place
 //   delete          the ticked ones (yours only, unless admin)
 //   clear           every one of yours (CASPA act=clear)
 //   backup          super admins: every saved template as JSON (CASPA backup_download)
@@ -23,6 +24,9 @@ import { ApiError, notFound } from "@/utils/httpError";
 import { spocScopeWhere } from "@/services/scope.service";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
 import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
+import { userClaudeKey } from "@/controller/myAiKey.controller";
+import { PersonalMailError, PTPL_DEFAULT_MODEL, PTPL_MODELS } from "@/services/ai/mailClaude";
+import { KAAS_OFF, kaasMailsOn, rewriteKaasMail, STAGES, type StageKey } from "@/services/ai/kaas/write";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const LIMIT = 5000;
@@ -41,6 +45,8 @@ export const personalTemplatePurgeBody = z.object({
   /// delete every template last saved BEFORE this India day
   before: z.string().regex(DAY),
 });
+
+export const personalTemplateRegenBody = z.object({ stage: z.enum(STAGES), model: z.string().optional() });
 
 /** sees every saved template of the SPOCs in scope; deleting someone else's is isAdmin's */
 const isWide = (req: Request) => req.user.isSuperAdmin || !!req.permissions?.["outreach.read"];
@@ -172,8 +178,47 @@ export const getPersonalTemplate = async (req: Request, res: Response) => {
       clientName: t.client.name,
       email: t.spoc.email,
       stages: stagesOf(t.stages),
+      /** "Regenerate this mail": KaaS sets only, as in CASPA */
+      canRegenerate: t.category === "KaaS" && kaasMailsOn(),
     },
   });
+};
+
+// ── POST /campaigns/saved-templates/:id/regenerate { stage, model } — that one mail again; the others stay as they are
+export const regeneratePersonalTemplate = async (req: Request, res: Response) => {
+  const id = String(req.params.id);
+  const { stage, model = PTPL_DEFAULT_MODEL } = req.validatedBody as z.infer<typeof personalTemplateRegenBody>;
+  const where = { id, ...mine(req), spoc: await spocScopeWhere(req.user, req.scope!) };
+  const t = await prisma.personalTemplate.findFirst({ where, select: { category: true, spocId: true, stages: true } });
+  if (!t) throw notFound("Saved template");
+  if (t.category !== "KaaS") throw ApiError(400, "Only KaaS mails can be written again one by one", "KAAS_ONLY");
+  if (!kaasMailsOn()) throw ApiError(409, KAAS_OFF, "KAAS_OFF");
+  if (!PTPL_MODELS[model]) throw ApiError(400, "Unknown model", "BAD_MODEL");
+  const apiKey = await userClaudeKey(req.user.id);
+  if (!apiKey) throw ApiError(400, "Add your own Claude key first (🔑 My Claude key) — mails are written with each person's own key", "NO_KEY");
+  const stages = stagesOf(t.stages).map((s) => ({ stage: s.stage as StageKey, subject: s.subject ?? "", body: s.body }));
+  if (!stages.some((s) => s.stage === stage)) throw ApiError(400, "This set has no such mail", "NO_STAGE");
+
+  const r = await rewriteKaasMail({ tenantId: req.user.tenantId, spocId: t.spocId, apiKey, model, stage, stages }).catch((e: unknown) => {
+    if (e instanceof PersonalMailError) throw ApiError(e.code === "key_refused" ? 400 : 502, `Could not rewrite this mail: ${e.message}`, "REWRITE_FAILED");
+    throw e;
+  });
+  // it took a while: put the new mail into the set as it is now, not as it was
+  const saved = await prisma.$transaction(async (tx) => {
+    const now = await tx.personalTemplate.findFirst({ where, select: { stages: true, flags: true } });
+    if (!now) throw notFound("Saved template");
+    return tx.personalTemplate.update({
+      where: { id },
+      data: {
+        stages: stagesOf(now.stages).map((s) => (s.stage === stage ? r.stage : s)) as unknown as Prisma.InputJsonValue,
+        ...(stage === "FRESH" && { firstSubject: r.stage.subject }),
+        flags: [...now.flags.filter((f) => !f.startsWith(`Check: Email ${STAGES.indexOf(stage) + 1}:`)), ...r.flags],
+        costUsd: { increment: r.costUsd },
+      },
+      select: { flags: true },
+    });
+  });
+  res.json({ success: true, data: { ...r.stage, flags: saved.flags, costUsd: r.costUsd } });
 };
 
 // ── POST /campaigns/saved-templates/delete  { ids } — my own; a super admin: anyone's

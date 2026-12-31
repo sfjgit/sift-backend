@@ -21,7 +21,7 @@ import { loggers } from "@/utils/logger";
 import { runInTenant } from "@/utils/prisma/tenant";
 import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
 import { assignCampaign } from "@/controller/campaignAssign.controller";
-import { PTPL_MODELS } from "@/services/ai/personalMail.service";
+import { PTPL_MODELS } from "@/services/ai/mailClaude";
 import { listSpocsQuery, type ListSpocsQuery } from "@/validators/client.validators";
 
 const SOURCE = "auto-campaign";

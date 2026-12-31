@@ -5,7 +5,7 @@
 // a time; here the server does it so closing the page doesn't stop it. Every few seconds: claim the oldest
 // queued job of each person who has nothing running (one Claude call at a time per person, as CASPA did),
 // write the six mails with THAT person's own key (never the shared one — CASPA 3 Dec), and save them to
-// PersonalTemplate (E6) so Create & Assign can use them. PTPL_WORKER_SECONDS=0 turns it off.
+// PersonalTemplate (E6) so Create & Assign can use them. The job's service line picks the writer (CSR / KaaS). PTPL_WORKER_SECONDS=0 turns it off.
 
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
@@ -13,7 +13,10 @@ import { runInTenant } from "@/utils/prisma/tenant";
 import { loggers } from "@/utils/logger";
 import { userClaudeKey } from "@/controller/myAiKey.controller";
 import { writePersonalMails } from "@/services/ai/personalMail.service";
+import { KAAS_OFF, kaasMailsOn, writeKaasMails } from "@/services/ai/kaas/write";
 
+/** service line → who writes its mails (TaaS: AI Agent 3, not connected yet) */
+const WRITERS: Record<string, typeof writePersonalMails | undefined> = { CSR: writePersonalMails, KaaS: writeKaasMails };
 const PARALLEL = 3; // people served at once
 let busy = false;
 
@@ -22,12 +25,17 @@ async function runJob(job: { id: string; tenantId: string; userId: string; spocI
     prisma.ptplJob.updateMany({ where: { id: job.id, status: "running" }, data: { finishedAt: new Date(), ...data } });
   try {
     await runInTenant(job.tenantId, async () => {
+      const writer = WRITERS[job.category];
+      if (!writer || (job.category === "KaaS" && !kaasMailsOn())) {
+        await finish({ status: "failed", why: writer ? KAAS_OFF : `${job.category} mails can't be written here yet` });
+        return;
+      }
       const key = await userClaudeKey(job.userId);
       if (!key) {
         await finish({ status: "failed", why: "No Claude key of your own — add it under 🔑 My Claude key" });
         return;
       }
-      const r = await writePersonalMails({ tenantId: job.tenantId, spocId: job.spocId, apiKey: key, model: job.model, allowMissing: job.allowMissing });
+      const r = await writer({ tenantId: job.tenantId, spocId: job.spocId, apiKey: key, model: job.model, allowMissing: job.allowMissing });
       if (!r.ok) {
         await finish({ status: "skipped", why: r.why.slice(0, 500), costUsd: r.costUsd });
         return;

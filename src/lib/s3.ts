@@ -96,6 +96,13 @@ export const deleteFromS3 = async (fileKey: string): Promise<void> => {
   await s3.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: fileKey }));
 };
 
+/** the file itself, for the server to read */
+export const readFromS3 = async (fileKey: string): Promise<Buffer> => {
+  const r = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: fileKey }), { abortSignal: AbortSignal.timeout(60_000) });
+  if (!r.Body) throw new Error("empty file");
+  return Buffer.from(await r.Body.transformToByteArray());
+};
+
 /** temporary read URL, default 15 min */
 export const getSignedUrl = async (
   fileKey: string,
