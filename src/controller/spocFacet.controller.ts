@@ -176,6 +176,13 @@ const buildFacet = async (req: Request, res: Response) => {
             ? await prisma.clientCsr.findMany({ where: has, select })
             : await prisma.clientCompany.findMany({ where: has, select });
       rows = pick(t as unknown as Record<string, unknown>[], col);
+      // a government client's department category counts as its sub category (as in tokenClientIds)
+      if (key === "subCategory") {
+        const g = await prisma.clientGovt.findMany({ where: { ...among, departmentCategory: { not: null } }, select: { clientId: true, departmentCategory: true } });
+        const both = new Map(rows.map((r) => [r.clientId, String(r.v)]));
+        for (const x of g) both.set(x.clientId, [both.get(x.clientId), x.departmentCategory].filter(Boolean).join(","));
+        rows = [...both].map(([clientId, v]) => ({ clientId, v }));
+      }
     }
     for (const r of rows) {
       const c = n.get(r.clientId);

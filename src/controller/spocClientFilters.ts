@@ -44,7 +44,13 @@ const tokenClientIds = async (key: TokenKey, values: string[]): Promise<string[]
       SELECT 1 FROM unnest(string_to_array(${Prisma.raw(`"${col}"`)}, ',')) t
       WHERE lower(regexp_replace(btrim(t), '\\s+', ' ', 'g')) = ANY(${vals})
     )`;
-  return rows.map((r) => r.id);
+  if (key !== "subCategory") return rows.map((r) => r.id);
+  // a government client's sub category is its department category (CASPA dep_category: SPSU / CPSU / Skilling)
+  const govt = await prisma.clientGovt.findMany({
+    where: { departmentCategory: { in: vals, mode: "insensitive" } },
+    select: { clientId: true },
+  });
+  return [...new Set([...rows.map((r) => r.id), ...govt.map((g) => g.clientId)])];
 };
 
 export const distanceWhere = (keys: string[]): Prisma.ClientSpocWhereInput => ({

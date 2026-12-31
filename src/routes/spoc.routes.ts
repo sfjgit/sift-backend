@@ -74,6 +74,7 @@ import {
   updateSpocContact,
   mergeSpoc,
 } from "@/controller/spoc.controller";
+import { depTabs } from "@/controller/depTabs.controller";
 import { clientCins, clientCinsBody } from "@/controller/rosterColumns.controller";
 import { waGate } from "@/services/waRules.service";
 
@@ -108,6 +109,7 @@ router.get("/filter-options", read, spocFilterOptions);
 router.get("/facet", read, validate.query(facetQuery), spocFacet);
 // the segment tabs' sizes under the filters set
 router.get("/segments", read, validate.query(listSpocsQuery), spocSegmentCounts);
+router.get("/dep-tabs", read, validate.query(listSpocsQuery), depTabs);
 // CASPA's "Client / SPOC IDs" upload filter (admins + developers; checked in the controller)
 router.post("/id-lists", read, validate.body(idListBody), createIdList);
 // CASPA's WhatsApp filter choices and the summary bar above the table (read only)

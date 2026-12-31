@@ -52,10 +52,15 @@ const clearOtherDefaults = (
     data: { isDefault: false },
   });
 
+// A table saves its columns here after every change. Those views are not a default, so nothing else has to change
+// with them: one plain write. (A transaction held a connection and timed out when the database was busy, 31 Dec.)
+const write = <T>(isDefault: boolean, run: (tx: Prisma.TransactionClient) => Promise<T>) =>
+  isDefault ? prisma.$transaction(run) : run(prisma);
+
 const findOwnView = async (req: Request, id: string) => {
   const view = await prisma.savedView.findFirst({
     where: { id, userId: req.user.id },
-    select: { id: true, module: true },
+    select: { id: true, module: true, isDefault: true },
   });
   if (!view) throw notFound("View");
   return view;
@@ -86,7 +91,7 @@ export const createView = async (req: Request, res: Response) => {
   const body = req.validatedBody as CreateViewInput;
   await assertCanShare(req, body.isShared);
 
-  const view = await prisma.$transaction(async (tx) => {
+  const view = await write(!!body.isDefault, async (tx) => {
     const v = await tx.savedView.create({
       data: {
         tenantId: req.user.tenantId,
@@ -114,10 +119,10 @@ export const createView = async (req: Request, res: Response) => {
 export const updateView = async (req: Request, res: Response) => {
   const { id } = req.validatedParams;
   const body = req.validatedBody as UpdateViewInput;
-  await findOwnView(req, id);
+  const own = await findOwnView(req, id);
   await assertCanShare(req, body.isShared);
 
-  const view = await prisma.$transaction(async (tx) => {
+  const view = await write(body.isDefault ?? own.isDefault, async (tx) => {
     const v = await tx.savedView.update({
       where: { id },
       data: {
