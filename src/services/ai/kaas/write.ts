@@ -35,7 +35,11 @@ export const KAAS_OFF = "KaaS mails are ready but not switched on yet";
 
 const KEYS = ["first_contact", "follow_up_1", "follow_up_2", "follow_up_3", "follow_up_4", "follow_up_5"] as const;
 const object = (properties: Schema): Schema => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
-const SIX = object({ subject: { type: "string" }, ...Object.fromEntries(KEYS.map((k) => [k, EMAIL_SCHEMA])) });
+// the mail's shape once, pointed to six times: written out six times, Claude refuses it ("compiled grammar is too large")
+const SIX = {
+  ...object({ subject: { type: "string" }, ...Object.fromEntries(KEYS.map((k) => [k, { $ref: "#/$defs/email" }])) }),
+  $defs: { email: EMAIL_SCHEMA },
+};
 const ONE = object({ subject: { type: "string" }, emails: { type: "array", items: EMAIL_SCHEMA } });
 
 const asker = (opts: { apiKey: string; model?: string; ask?: AskFn }): AskFn => {
