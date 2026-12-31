@@ -10,7 +10,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import prisma from "@/utils/prisma/client";
 import { notFound } from "@/utils/httpError";
-import { EMPTY_LIST_QUERY, spocListWhere } from "@/controller/spoc.controller";
+import { EMPTY_LIST_QUERY, spocListWhere, toSpocResponse } from "@/controller/spoc.controller";
 import { CALL_STATUS_LABELS } from "@/controller/callPriority.controller";
 import { CLOSED, LOST } from "@/controller/leads.controller";
 
@@ -30,7 +30,25 @@ export interface JourneyItem {
   status: string | null;
   /** what the row can open */
   ref?: { campaignId?: string; taskId?: string; channel?: "EMAIL" | "WHATSAPP"; mqlId?: string; mqlFile?: "sift" | "caspa" | null };
+  /** a mail or a WhatsApp: what the history counts by (a queued one is not a sent one) */
+  msg?: { campaign: string; sent: boolean; delivered: boolean; opened: boolean; clicked: boolean; status: string };
 }
+
+/** a meeting as the history's Meetings tab lists it */
+export interface JourneyMeeting {
+  id: string;
+  at: Date;
+  spoc: { id: string; name: string } | null;
+  mode: string | null;
+  status: string | null;
+  proposal: string | null;
+  amountRs: number | null;
+  addedBy: string | null;
+  takenBy: string | null;
+  remarks: string | null;
+}
+const DELIVERED = new Set(["DELIVERED", "OPENED", "CLICKED", "REPLIED", "UNSUBSCRIBED"]);
+const OPENED = new Set(["OPENED", "CLICKED", "REPLIED"]);
 
 const USER = { select: { firstName: true, lastName: true } } as const;
 const nm = (u?: { firstName: string; lastName: string | null } | null) =>
@@ -59,7 +77,7 @@ async function buildTimeline(clientId: string, spocIds: string[], withClientLeve
         id: true, spocId: true, stage: true, status: true, sentAt: true, createdAt: true, deliveredAt: true, openedAt: true,
         repliedAt: true, subject: true, body: true,
         campaign: { select: { id: true, name: true, channel: true, createdBy: USER, waProgramme: { select: { name: true } } } },
-        events: { where: { type: { in: ["REPLIED", "BOUNCED", "FAILED"] } }, select: { id: true, type: true, at: true, raw: true } },
+        events: { where: { type: { in: ["REPLIED", "BOUNCED", "FAILED", "CLICKED"] } }, select: { id: true, type: true, at: true, raw: true } },
       },
       orderBy: { createdAt: "desc" },
       take: PER_KIND,
@@ -109,6 +127,7 @@ async function buildTimeline(clientId: string, spocIds: string[], withClientLeve
   const spocName = new Map(names.map((s) => [s.id, nm(s)!]));
   const sp = (id: string | null) => (id ? { id, name: spocName.get(id) ?? "SPOC" } : null);
   const items: JourneyItem[] = [];
+  const meetings: JourneyMeeting[] = [];
 
   for (const r of recips) {
     const wa = r.campaign.channel === "WHATSAPP";
@@ -124,6 +143,14 @@ async function buildTimeline(clientId: string, spocIds: string[], withClientLeve
       detail: wa ? cut(r.body, 220) : (cut(r.subject, 220) ?? null),
       status: r.status === "PENDING" ? "QUEUED" : failed ? `${r.status} · ${cut((failed.raw as { reason?: string } | null)?.reason, 80) ?? ""}`.replace(/ · $/, "") : r.status,
       ref: { campaignId: r.campaign.id, channel: wa ? "WHATSAPP" : "EMAIL" },
+      msg: {
+        campaign: r.campaign.name,
+        sent: !!r.sentAt,
+        delivered: DELIVERED.has(r.status) || !!r.deliveredAt,
+        opened: OPENED.has(r.status) || !!r.openedAt,
+        clicked: r.status === "CLICKED" || r.events.some((e) => e.type === "CLICKED"),
+        status: r.status,
+      },
     });
     for (const e of r.events.filter((x) => x.type === "REPLIED")) {
       const raw = (e.raw ?? {}) as { text?: string; subject?: string };
@@ -167,6 +194,11 @@ async function buildTimeline(clientId: string, spocIds: string[], withClientLeve
       continue;
     }
     const m = t.meeting;
+    meetings.push({
+      id: t.id, at: t.dueAt ?? t.createdAt, spoc: sp(t.spocId), mode: m.mode, status: m.meetingStatus, proposal: m.proposalStatus,
+      amountRs: m.proposalAmountRs == null ? null : Number(m.proposalAmountRs), addedBy: nm(t.createdBy), takenBy: nm(m.salesUser) ?? nm(t.assignee),
+      remarks: cut(m.minutes.filter(Boolean).join(" · ") || m.notes, 500),
+    });
     items.push({
       id: `m:${t.id}`,
       at: t.dueAt ?? t.createdAt,
@@ -234,7 +266,8 @@ async function buildTimeline(clientId: string, spocIds: string[], withClientLeve
   }
   items.sort((x, y) => +y.at - +x.at);
   const totals = Object.fromEntries(KINDS.map((k) => [k, items.filter((i) => i.kind === k).length])) as Record<Kind, number>;
-  return { items, totals };
+  meetings.sort((x, y) => +y.at - +x.at);
+  return { items, totals, meetings };
 }
 
 export const journeyQuery = z.object({
@@ -245,24 +278,65 @@ export const journeyQuery = z.object({
 export const clientHistory = async (req: Request, res: Response) => {
   const clientId = String(req.params.id);
   const q = req.validatedQuery as z.infer<typeof journeyQuery>;
-  const client = await prisma.client.findUnique({ where: { id: clientId }, select: { id: true, name: true } });
-  if (!client) throw notFound("Client");
+  const c = await prisma.client.findFirst({
+    where: { id: clientId, tenantId: req.user.tenantId },
+    select: {
+      id: true, name: true,
+      company: { select: { industry: { select: { label: true } }, category: { select: { label: true } } } },
+      csr: { select: { caspaCsrCategory: true, latestFy: true, latestSpentRs: true, itExpenses: true, authorisedCategory: true } },
+      corporateFinancials: {
+        where: { OR: [{ paidUpCapitalRs: { not: null } }, { authorisedCapitalRs: { not: null } }] },
+        orderBy: { fy: "desc" }, take: 1, select: { paidUpCapitalRs: true, authorisedCapitalRs: true },
+      },
+      locations: { where: { isActive: true }, orderBy: { isPrimary: "desc" }, take: 1, select: { city: true, district: true, state: true } },
+      assignments: { where: { endedAt: null }, orderBy: { assignedAt: "asc" }, select: { role: true, user: USER } },
+    },
+  });
+  if (!c) throw notFound("Client");
   const spocs = await prisma.clientSpoc.findMany({
     where: { AND: [await spocListWhere(req, EMPTY_LIST_QUERY), { clientId }] },
-    select: { id: true, firstName: true, lastName: true, designation: true, leadStage: true, callStatus: true },
+    select: {
+      id: true, firstName: true, lastName: true, designation: true, leadStage: true, callStatus: true, email: true, phone: true,
+      linkedinUrl: true, state: true, businessUnit: { select: { name: true } }, serviceLine: { select: { name: true } }, handler: USER,
+    },
     orderBy: { firstName: "asc" },
   });
   const ids = q.spocId ? spocs.filter((s) => s.id === q.spocId).map((s) => s.id) : spocs.map((s) => s.id);
-  const { items, totals } = await buildTimeline(clientId, ids, !q.spocId);
+  const { items, totals, meetings } = await buildTimeline(clientId, ids, !q.spocId);
   const per = new Map<string, number>();
   for (const i of items) if (i.spoc) per.set(i.spoc.id, (per.get(i.spoc.id) ?? 0) + 1);
+  const perms = req.permissions ?? {};
+  const people = (role: "SALES" | "DEVELOPER") => [...new Set(c.assignments.filter((a) => a.role === role).map((a) => nm(a.user)!))];
+  const at = c.locations[0];
+  const cap = c.corporateFinancials[0];
+  const rs = (v: { toString(): string } | null | undefined) => (v == null ? null : Number(v));
   res.json({
     success: true,
     data: {
-      client,
-      spocs: spocs.map((s) => ({ id: s.id, name: nm(s), designation: s.designation, leadStage: s.leadStage, callStatus: s.callStatus, events: per.get(s.id) ?? 0 })),
+      client: {
+        id: c.id, name: c.name,
+        category: c.company?.category?.label ?? null, industry: c.company?.industry?.label ?? null, csrCategory: c.csr?.caspaCsrCategory ?? null,
+        place: [at?.city ?? at?.district, at?.state].filter(Boolean).join(", ") || null,
+        sales: people("SALES"), assignedTo: people("DEVELOPER"),
+        /** left out for people who may not see client figures */
+        ...(perms["client_financials.read"] && {
+          money: {
+            csrSpentRs: rs(c.csr?.latestSpentRs), csrFy: c.csr?.latestFy ?? null,
+            itExpenses: c.csr?.itExpenses ?? null, authorisedCategory: c.csr?.authorisedCategory ?? null,
+            paidUpRs: rs(cap?.paidUpCapitalRs), authorisedRs: rs(cap?.authorisedCapitalRs),
+          },
+        }),
+      },
+      spocs: spocs.map((raw) => {
+        const s = toSpocResponse(raw, perms);
+        return {
+          id: s.id, name: nm(s), designation: s.designation, leadStage: s.leadStage, callStatus: s.callStatus, events: per.get(s.id) ?? 0,
+          email: s.email, phone: s.phone, linkedin: s.linkedinUrl, state: s.state, bu: s.businessUnit.name, sl: s.serviceLine.name, owner: nm(s.handler),
+        };
+      }),
       totals,
       items,
+      meetings,
     },
   });
 };

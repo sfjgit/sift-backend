@@ -36,7 +36,7 @@ import {
   exportClientSummary,
   spocBreakdown,
 } from "@/controller/clientSummary.controller";
-import { clientSummarySpocs, clientSummarySpocsQuery } from "@/controller/clientReach.controller";
+import { campaignCountsBody, clientCampaignCounts, clientSummarySpocs, clientSummarySpocsQuery, spocHistoryHead } from "@/controller/clientReach.controller";
 import {
   assignSpocBody,
   bulkAssignSpocsBody,
@@ -83,6 +83,7 @@ router.use(authenticateUser);
 
 router.get("/", read, validate.query(listSpocsQuery), listSpocs);
 router.post("/row-extras", read, validate.body(spocRowExtrasBody), spocRowExtras);
+router.post("/client-campaign-counts", read, validate.body(campaignCountsBody), clientCampaignCounts);
 router.get("/stats", read, validate.query(listSpocsQuery), spocStats);
 // CASPA "Summary": the filtered SPOC slice grouped by client (+ its CSV export)
 // CASPA breakdown cards: SPOCs · Clients · Camp C · Camp S · WA by category / state / CSR category
@@ -198,6 +199,7 @@ router.post("/lead/bulk", authorize("spocs.update"), validate.body(leadBulkBody)
 router.get("/:id/calls", read, validate.params(idParams), listCalls);
 router.post("/:id/calls", authorize("spocs.update"), validate.request({ params: idParams, body: logCallBody }), logCall);
 router.get("/:id/messages", authorize("spocs.read"), validate.params(idParams), spocMessages);
+router.get("/:id/history-head", authorize("spocs.read"), validate.params(idParams), spocHistoryHead);
 // raise a release (give up) or takeover (claim) request on this SPOC
 router.post("/:id/release-request", authorize("spocs.read"), validate.request({ params: idParams, body: releaseRequestBody }), raiseRelease);
 router.delete("/:id", authorize("spocs.delete"), validate.params(idParams), deleteSpoc);

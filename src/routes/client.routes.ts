@@ -102,7 +102,7 @@ import {
   uploadMeetingFile,
 } from "@/controller/meeting.controller";
 import { clientCampaigns } from "@/controller/lead.controller";
-import { clientCampaignReport, clientWhatsapp } from "@/controller/clientReach.controller";
+import { campaignReportQuery, clientCampaignReport, clientWhatsapp } from "@/controller/clientReach.controller";
 
 const router = Router();
 const read = authorize("clients.read");
@@ -155,7 +155,7 @@ router.get("/:id/assignments", read, validate.params(idParams), listClientAssign
 // CASPA client_campaigns / client_wa: every email + WhatsApp campaign that reached this client's SPOCs
 router.get("/:id/campaigns", authorize("spocs.read"), validate.params(idParams), clientCampaigns);
 // the same for the dashboard's pop-ups, planned mails too, and the WhatsApp messages one by one
-router.get("/:id/campaign-report", authorize("spocs.read"), validate.params(idParams), clientCampaignReport);
+router.get("/:id/campaign-report", authorize("spocs.read"), validate.params(idParams), validate.query(campaignReportQuery), clientCampaignReport);
 router.get("/:id/whatsapp", authorize("spocs.read"), validate.params(idParams), clientWhatsapp);
 // CASPA "Client & SPOC history": one timeline of everything, every SPOC of the client
 router.get("/:id/history", authorize("spocs.read"), validate.params(idParams), validate.query(journeyQuery), clientHistory);

@@ -115,6 +115,7 @@ export const spocMessages = async (req: Request, res: Response) => {
       status: true,
       email: true,
       phone: true,
+      createdAt: true,
       sentAt: true,
       deliveredAt: true,
       openedAt: true,
