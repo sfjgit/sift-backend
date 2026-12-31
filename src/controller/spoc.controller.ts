@@ -504,8 +504,14 @@ export const spocListWhere = async (req: Asker, q: ListSpocsQuery): Promise<Pris
         ...(q.projectId?.length && { projectIds: { hasSome: q.projectId } }),
         ...(q.erp && { erp: { contains: q.erp, mode: "insensitive" } }),
         ...(q.search && {
-          OR: (["firstName", "lastName", "email", "designation"] as const).map((field) => ({
-            [field]: { contains: q.search, mode: "insensitive" },
+          // every word must be found somewhere: "Reliance head", or a first and a last name
+          AND: q.search.split(/\s+/).filter(Boolean).slice(0, 8).map((word) => ({
+            OR: [
+              ...(["firstName", "lastName", "email", "designation"] as const).map((field) => ({
+                [field]: { contains: word, mode: "insensitive" as const },
+              })),
+              { client: { name: { contains: word, mode: "insensitive" as const } } },
+            ],
           })),
         }),
       },
