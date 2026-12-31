@@ -15,6 +15,8 @@ import logger from "@/utils/logger";
 import { readFromS3 } from "@/lib/s3";
 import { DocError } from "@/services/campaignDoc.service";
 import { KAAS } from "./config";
+import { displayName, doNotName, FINANCE, FINANCE_RE } from "./ownRules";
+import { reEsc } from "./text";
 import { parseTech, type Tech, type TechItem } from "./techStack";
 
 const wordSet = (s: string) => new Set(s.split(/\s+/));
@@ -25,7 +27,6 @@ const GENERIC = wordSet(
   "ai amazon analytics business center centre cloud data engineering enterprise google identity intelligence management microsoft network networks platform platforms security service services software solutions suite system systems web",
 );
 const tokens = (s: string) => new Set((s.toLowerCase().match(/[a-z0-9][a-z0-9+#.]*/g) ?? []).filter((t) => t.length > 1 && !STOP.has(t)));
-export const reEsc = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
 // ── the inputs
 export type Row = { name: string; technology: string; location: string; trainer: string; vendor: string };
@@ -208,7 +209,7 @@ const decisionInfluence = (designation: string): string => {
     return "evaluator - assesses options and recommends; offer concrete programme outlines and practical delivery details";
   return "contributor - may not decide on training; ask whether this is relevant to them or who leads training decisions";
 };
-const personaOf = (text: string) => KAAS.persona_rules.find(([, re]) => new RegExp(re, "i").test(text))?.[0] ?? "other";
+const personaOf = (text: string) => KAAS.persona_rules.find(([, re]) => new RegExp(re, "i").test(text))?.[0] ?? (FINANCE_RE.test(text) ? "finance" : "other");
 
 // ── the pack
 export type KaasSpoc = {
@@ -224,6 +225,14 @@ export type FactPack = {
   anchors: string[];
   designation: string;
   forbidden: string[];
+  /** the client's name as we have it */
+  client: string;
+  persona: string;
+  /** technologies the report calls old or unconfirmed: never named */
+  weak: string[];
+  /** technologies confirmed in use / all others */
+  sure: string[];
+  unsure: string[];
   /** the client is one of our own reference clients */
   existing: boolean;
   notes: string[];
@@ -237,13 +246,16 @@ export const factPack = (sp: KaasSpoc, { state, tech }: TechState, rows: Row[]):
   const refs = facts.reference_clients_india.filter((c) => !sameName(client, normName(c)));
   const existing = refs.length < facts.reference_clients_india.length;
   const persona = personaOf(`${sp.designation} ${sp.department}`);
-  const p = KAAS.personas[persona]!;
+  const p = KAAS.personas[persona] ?? FINANCE;
+  const weak = doNotName(tech?.weak ?? [], [...techItems.map((x) => x.product), ...tracks.flatMap((t) => [t.technology, ...(t.example_program_titles ?? [])])]);
+  const sure = techItems.filter((x) => /^(confirmed in use|production)/i.test(x.basis)).map((x) => x.product);
 
   let techView: unknown = "NOT AVAILABLE - describe needs only via the training tracks";
   if (tech)
     techView = {
       verified_by_category: Object.fromEntries([...tech.byCat].map(([c, list]) => [c, list.map(({ product, basis }) => ({ product, basis }))])),
       excluded_count: tech.excluded,
+      ...(weak.length && { do_not_name: weak }),
       research_status: tech.research,
       ...((tech.format !== "structured" || techItems.length < 3) &&
         tech.text && {
@@ -267,7 +279,7 @@ export const factPack = (sp: KaasSpoc, { state, tech }: TechState, rows: Row[]):
       department: sp.department,
       decision_influence: decisionInfluence(sp.designation),
     },
-    client: { name: sp.client.name, industry: sp.client.industry },
+    client: { name: displayName(sp.client.name), industry: sp.client.industry },
     relationship_with_client: existing
       ? "EXISTING client - they are one of our reference clients. Do NOT say this is a first approach or that we have no history with them; do not list them among the reference clients."
       : "unknown",
@@ -291,6 +303,12 @@ export const factPack = (sp: KaasSpoc, { state, tech }: TechState, rows: Row[]):
     anchors: [...techItems.map((x) => x.product), ...tracks.flatMap((t) => [t.technology, ...(t.example_program_titles ?? [])])],
     designation: sp.designation,
     forbidden: forbiddenNames(rows, tracks, techItems, sp.client.name),
+    client: sp.client.name,
+    persona,
+    weak,
+    sure,
+    // "SAP" alone is fine when "SAP S/4HANA" is confirmed
+    unsure: techItems.map((x) => x.product).filter((n) => !sure.some((s) => new RegExp(`(?<![a-z0-9])${reEsc(n)}(?![a-z0-9])`, "i").test(s))),
     existing,
     notes: [
       ...(state === "ok" ? [] : [`Tech Stack ${state === "missing" ? "missing" : "not readable"}`]),

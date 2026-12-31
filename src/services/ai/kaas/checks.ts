@@ -10,14 +10,15 @@
 //   toHtml      paragraphs + table as mail HTML                           kaas_html (L6075)
 
 import { KAAS } from "./config";
-import { reEsc, type FactPack } from "./factPack";
+import type { FactPack } from "./factPack";
+import { fittingCerts, overclaimed, tidyName, TOO_TECHNICAL } from "./ownRules";
+import { reEsc, words } from "./text";
 
 export type Block = { type: "para"; text: string; highlights: string[] } | { type: "table"; headers: string[]; rows: string[][] };
 export type Email = { subject: string; blocks: Block[] };
 
 const S = (v: unknown) => (typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "");
 const L = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const words = (s: string) => (s.match(/[\p{L}\p{N}]+/gu) ?? []).length;
 
 /** certifications we prepare for: the awarding bodies and their best-known exams */
 const CERT =
@@ -68,10 +69,10 @@ const table = (b: Record<string, unknown>): Block | null => {
     .map((r) => headers.map((_, i) => r[i] || "-"));
   if (!headers.length || !rows.length) return null;
   if (headers.length === 3) headers = [...HEADERS];
-  // the certification column names only certifications we prepare for: anything else is left empty; no row has one = no column
+  // the certification column names only certifications we prepare for, that fit their row: anything else is left empty; no row has one = no column
   const c = headers.findIndex((h) => /certif/i.test(h));
   if (c >= 0) {
-    rows = rows.map((r) => r.map((x, i) => (i === c && !CERT.test(x) ? "" : x)));
+    rows = rows.map((r) => r.map((x, i) => (i !== c ? x : CERT.test(x) ? fittingCerts(x, r.filter((_, n) => n !== c).join(" ")) : "")));
     if (headers.length > 2 && rows.every((r) => !r[c])) {
       headers = headers.filter((_, i) => i !== c);
       rows = rows.map((r) => r.filter((_, i) => i !== c));
@@ -107,7 +108,18 @@ export const normalize = (raw: unknown): Email => {
   return { subject: S(e.subject), blocks };
 };
 
+/** the client's name as a person would write it, everywhere */
+export const nameTidied = (e: Email, fp: FactPack): Email => {
+  const t = (s: string) => tidyName(s, fp.client);
+  return {
+    subject: t(e.subject),
+    blocks: e.blocks.map((b) => (b.type === "para" ? { ...b, text: t(b.text), highlights: b.highlights.map(t) } : { ...b, rows: b.rows.map((r) => r.map(t)) })),
+  };
+};
+
 // ── the rules
+/** the texts that say what the client has: subject, paragraphs, first column (the other columns are what WE offer) */
+const aboutClient = (e: Email) => [e.subject, ...e.blocks.flatMap((b) => (b.type === "para" ? [b.text] : b.rows.map((r) => r[0] ?? "")))].join("\n");
 const anchorsOf = (fp: FactPack): string[] => {
   const generic = new Set(
     "cloud service services platform software fundamentals associate professional certified certification administration administrator solutions technology technologies training skills skill system systems application applications bank".split(" "),
@@ -172,6 +184,14 @@ export const validateOne = (e: Email, i: number, fp: FactPack): string[] => {
     if (re.test(subject)) bad(`forbidden subject wording matching /${p}/`);
   }
   for (const nm of fp.forbidden) if (nameRe(nm).test(`${subject}\n${joined}`)) bad(`names third-party vendor/trainer '${nm}' - remove it`);
+  const about = aboutClient(e);
+  for (const nm of fp.weak) if (nameRe(nm).test(about)) bad(`names '${nm}', which the report calls old or unconfirmed - remove it`);
+  const sure = overclaimed(prose, fp.unsure, fp.sure);
+  if (sure.length) bad(`says as a fact that the client uses ${sure.slice(0, 3).join(", ")} - not confirmed: write "appears to", "may" or "if your teams"`);
+  if (fp.persona === "finance") {
+    const tech = [...new Set(about.match(new RegExp(TOO_TECHNICAL.source, "gi"))?.map((x) => x.toLowerCase()) ?? [])];
+    if (tech.length) bad(`too technical for a finance reader (${tech.slice(0, 4).join(", ")}) - write about finance, reporting, risk or planning skills instead`);
+  }
   if (CONTACT.test(joined)) bad("contains an email address or phone number - remove it");
   if (fp.existing && FIRST_APPROACH.test(joined))
     bad("this client is one of our reference clients - do not call it a first approach or say we have no history with them");
@@ -211,7 +231,7 @@ export const validate = (emails: Email[], fp: FactPack): string[] => {
 
 const LENGTH = /must contain (\d+)-(\d+) words \(currently (\d+)\)/;
 const SOFT =
-  /subject must contain 4-10 words|subject must name a technology|replace the generic subject|subject must be distinct|short paragraphs outside the table|at most one table|include the table|the table needs|keep table cells short|ask at most one question|do not include a greeting|do not include a sign-off|designation to personalize silently|Identical paragraph|AI or marketing phrasing|simple English|generic opening/;
+  /subject must contain 4-10 words|subject must name a technology|replace the generic subject|subject must be distinct|short paragraphs outside the table|at most one table|include the table|the table needs|keep table cells short|ask at most one question|do not include a greeting|do not include a sign-off|designation to personalize silently|Identical paragraph|AI or marketing phrasing|simple English|generic opening|says as a fact|too technical for a finance/;
 /** the problems left still make usable mails. Not: forbidden claims, vendor names, contact details, a length far off */
 export const isSoft = (errs: string[]): boolean =>
   errs.length > 0 &&
@@ -223,19 +243,21 @@ export const isSoft = (errs: string[]): boolean =>
 export const toReview = (errs: string[]): string[] =>
   errs.filter((m) => {
     const w = LENGTH.exec(m);
-    if (w) return Number(w[3]) < Number(w[1]) - 30 || Number(w[3]) > Number(w[2]) + 40;
+    if (w) return Number(w[3]) < Number(w[1]) - 20 || Number(w[3]) > Number(w[2]) + 40;
     if (m.includes("AI or marketing phrasing"))
       return /"[^"]+"/.test(m.replace(/"(?:based on |as part of |through )?our (?:research|analysis|assessment) (?:into|of)"(, )?/gi, ""));
-    return /include the table|the table needs the columns/.test(m);
+    return /include the table|the table needs the columns|says as a fact|too technical for a finance/.test(m);
   });
 
 /** removes the sentences and table rows that break a hard rule; the wording that is kept is not changed */
 export const scrub = (emails: Email[], fp: FactPack): Email[] => {
   const pats = [CONTACT, ...BANNED.filter(({ p }) => !p.startsWith("^")).map((b) => b.re), ...fp.forbidden.map(nameRe), ...(fp.existing ? [FIRST_APPROACH] : [])];
+  const weak = fp.weak.map(nameRe);
   const hit = (t: string) => pats.some((re) => re.test(t));
+  const doubted = (t: string) => weak.some((re) => re.test(t));
   /** without every sentence a match touches (a name like "W. P. Carey School" runs over several "sentences") */
   const clean = (text: string) => {
-    const spans = pats.flatMap((re) => [...text.matchAll(new RegExp(re.source, `${re.flags}g`))].map((m) => [m.index, m.index + m[0].length] as const));
+    const spans = [...pats, ...weak].flatMap((re) => [...text.matchAll(new RegExp(re.source, `${re.flags}g`))].map((m) => [m.index, m.index + m[0].length] as const));
     let at = 0;
     return text
       .split(/((?<=[.!?])\s+)/)
@@ -248,10 +270,10 @@ export const scrub = (emails: Email[], fp: FactPack): Email[] => {
     subject: e.subject,
     blocks: e.blocks.flatMap((b): Block[] => {
       if (b.type === "table") {
-        const rows = b.rows.filter((r) => !hit(r.join(" ")));
+        const rows = b.rows.filter((r) => !hit(r.join(" ")) && !doubted(r[0] ?? ""));
         return rows.length ? [{ ...b, rows }] : [];
       }
-      if (!hit(b.text)) return [b];
+      if (!hit(b.text) && !doubted(b.text)) return [b];
       const text = clean(b.text);
       return text ? [{ type: "para", text, highlights: b.highlights.filter((h) => text.includes(h)) }] : [];
     }),

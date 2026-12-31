@@ -17,6 +17,8 @@ export type Tech = {
   byCat: Map<string, TechItem[]>;
   /** rows the report itself marks as not verified / historical */
   excluded: number;
+  /** their names, plus the report's "unverified leads" */
+  weak: string[];
   research: string;
   format: "structured" | "generic" | "text";
   text: string;
@@ -230,10 +232,13 @@ export const parseTech = (buf: Buffer): Tech => {
   let section = "";
   let research = "";
   const status = new Map<string, string>();
+  const weak: string[] = [];
   const found = new Map<string, { product: string; rel: string; score: number; category: string; vague: boolean }>();
   for (const it of items) {
     if ("p" in it) {
       section = /^\d+\.\s+(.+)$/.exec(it.p)?.[1] ?? section;
+      const leads = /^Unverified leads\b[^:]*:\s*(.+)$/i.exec(it.p)?.[1];
+      if (leads) weak.push(...leads.split(/\)\s*,\s*/).map((x) => x.replace(/\s*\(.*$/, "").trim()));
       research = /Research quality\s*:\s*(.+)/i.exec(it.p)?.[1]?.trim() ?? research;
       continue;
     }
@@ -273,6 +278,7 @@ export const parseTech = (buf: Buffer): Tech => {
     const basis = basisOf(x.rel, status.get(key) ?? "");
     if (basis === null) {
       excluded++;
+      weak.push(x.product);
       continue;
     }
     const list = byCat.get(x.category) ?? [];
@@ -289,7 +295,7 @@ export const parseTech = (buf: Buffer): Tech => {
   }
   const text = reportText(items);
   if (!byCat.size && !text) throw new DocError("no technologies found in the report");
-  return { byCat, excluded, research, format, text };
+  return { byCat, excluded, weak: weak.filter(Boolean), research, format, text };
 };
 
 const AREA =

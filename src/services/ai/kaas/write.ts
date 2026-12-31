@@ -20,7 +20,8 @@ import logger from "@/utils/logger";
 import { askClaude, mailClient, parseReply, PersonalMailError, PTPL_DEFAULT_MODEL, PTPL_MODELS, type Cost, type Reply } from "@/services/ai/mailClaude";
 import type { PersonalMailResult } from "@/services/ai/personalMail.service";
 import { EMAIL_SCHEMA, KAAS, KAAS_SYSTEM } from "./config";
-import { isSoft, normalize, scrub, toHtml, toReview, validate, validateOne, type Email } from "./checks";
+import { isSoft, nameTidied, normalize, scrub, toHtml, toReview, validate, validateOne, type Email } from "./checks";
+import { OWN_RULES } from "./ownRules";
 import { factPack, techFiles, techState, trainingRows, type FactPack } from "./factPack";
 
 export const STAGES = ["FRESH", "FU1", "FU2", "FU3", "FU4", "FU5"] as const;
@@ -50,7 +51,7 @@ const asker = (opts: { apiKey: string; model?: string; ask?: AskFn }): AskFn => 
   const apiKey = opts.apiKey.trim();
   if (!apiKey) throw new PersonalMailError("Add your own Claude key first - templates are written with each user's own key.", "no_key");
   const client = mailClient(apiKey);
-  return (userText, schema, maxTokens) => askClaude(client, { model, system: KAAS_SYSTEM, schema, userText, maxTokens, noThinking: true });
+  return (userText, schema, maxTokens) => askClaude(client, { model, system: KAAS_SYSTEM + OWN_RULES, schema, userText, maxTokens, noThinking: true });
 };
 /** worth another try? A refused key, a rejected request or no connection is not */
 const fatal = (e: unknown) => !(e instanceof PersonalMailError) || e.code !== "api" || [0, 400, 401, 403].includes(e.status ?? -1);
@@ -113,7 +114,7 @@ const rewriteOne = async (fp: FactPack, ask: AskFn, k: number, stages: Stage[], 
       errs = [r.stop === "refusal" ? "The model declined the request" : 'Return exactly one email in "emails"'];
       continue;
     }
-    const email = normalize(got[0]);
+    const email = nameTidied(normalize(got[0]), fp);
     errs = validateOne(email, k, fp);
     if (!errs.length || (isSoft(errs) && (!best || errs.length <= best.errs.length))) best = { email, errs };
     if (!errs.length) break;
@@ -165,7 +166,7 @@ const writeSix = async (fp: FactPack, ask: AskFn, cost: Cost) => {
       errs = [r.stop === "refusal" ? "The model declined the request" : "The reply was not valid JSON"];
       continue;
     }
-    const emails = KEYS.filter((k) => data[k]).map((k) => normalize(data[k]));
+    const emails = KEYS.filter((k) => data[k]).map((k) => nameTidied(normalize(data[k]), fp));
     errs = validate(emails, fp);
     const draft = { emails, errs };
     if (!errs.length) return { stages: toStages(emails), flags: [], model, attempts };
@@ -187,7 +188,7 @@ const writeSix = async (fp: FactPack, ask: AskFn, cost: Cost) => {
       if (n) faults.set(Number(n[1]) - 1, [...(faults.get(Number(n[1]) - 1) ?? []), m]);
       else if (!isSoft([m])) whole = true;
     }
-    if (!whole && faults.size <= 3) {
+    if (!whole && faults.size <= 5) {
       const stages = toStages(emails);
       const flags: string[] = [];
       let fixed = true;
@@ -205,10 +206,10 @@ const writeSix = async (fp: FactPack, ask: AskFn, cost: Cost) => {
           flags.push(...toReview(probs).slice(0, 1).map((m) => `Check: ${m}`));
         }
       }
-      if (fixed) return { stages, flags: flags.slice(0, 3), model, attempts };
+      if (fixed) return { stages, flags, model, attempts };
     }
   }
-  if (soft) return { stages: toStages(soft.emails), flags: toReview(soft.errs).slice(0, 3).map((m) => `Check: ${m}`), model, attempts };
+  if (soft) return { stages: toStages(soft.emails), flags: toReview(soft.errs).map((m) => `Check: ${m}`), model, attempts };
   throw new PersonalMailError(`the emails did not pass the checks: ${errs.slice(0, 3).join("; ")}`);
 };
 
