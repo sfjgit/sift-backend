@@ -547,11 +547,21 @@ function coverageKey(req: Request, q: CoverageQuery, what: string) {
   return `cov:${req.user.tenantId}:${what}:${wide ? "*" : req.user.id}:${q.owner === "all" ? "*" : req.user.id}:${JSON.stringify(q)}`;
 }
 
+/** a view with up to this many clients is asked about by id */
+const FEW_CLIENTS = 2000;
+
 async function computeCoverage(req: Request, q: CoverageQuery) {
-  const clients = await clientWhere(req, q);
+  const allClients = await clientWhere(req, q);
   const spocs = await spocWhere(req, q);
 
-  const sliceSql = await spocSliceSql(req, q);
+  // A small view (one person's clients, one search): find its clients once and ask the rest about those ids.
+  // The conditions can be heavy — "Priority designations" is 2,744 titles, 121 KB, sent with every one of a dozen questions.
+  const [sliceSql, found] = await Promise.all([
+    spocSliceSql(req, q),
+    prisma.client.findMany({ where: allClients, select: { id: true }, take: FEW_CLIENTS + 1 }),
+  ]);
+  const few = found.length <= FEW_CLIENTS ? new Set(found.map((c) => c.id)) : null;
+  const clients: Prisma.ClientWhereInput = few ? { id: { in: [...few] } } : allClients;
 
   const [
     stats,
@@ -573,7 +583,7 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
     spocOnePass(sliceSql),
     // the two mini charts, also one round trip, from the same slice
     spocBreakdowns(sliceSql),
-    prisma.client.count({ where: clients }),
+    few ? few.size : prisma.client.count({ where: clients }),
     prisma.client.count({ where: { ...clients, spocs: { some: spocs } } }),
     // CSR spend — the headline figure CASPA leads with (latestSpentRs is the maintained snapshot)
     prisma.clientCsr.aggregate({
@@ -604,12 +614,14 @@ async function computeCoverage(req: Request, q: CoverageQuery) {
     programClientIds("job"),
   ]);
 
+  const having = (ids: string[]) =>
+    few ? new Set(ids.filter((id) => few.has(id))).size : prisma.client.count({ where: { AND: [clients, { id: { in: ids } }] } });
   // "All clients in scope (with or without a SPOC)" — CASPA's own wording for these chips
   const [withSkilling, withPlacement, withTech, withJob] = await Promise.all([
-    prisma.client.count({ where: { AND: [clients, { id: { in: skillingIds } }] } }),
-    prisma.client.count({ where: { AND: [clients, { id: { in: placementIds } }] } }),
-    prisma.client.count({ where: { AND: [clients, { id: { in: techIds } }] } }),
-    prisma.client.count({ where: { AND: [clients, { id: { in: jobIds } }] } }),
+    having(skillingIds),
+    having(placementIds),
+    having(techIds),
+    having(jobIds),
   ]);
 
   // names for the ids the group-bys came back with
