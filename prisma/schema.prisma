@@ -278,6 +278,7 @@ enum NotificationType {
   HANDOVER_NEEDED // someone left with clients / SPOCs / tasks on them (25 Nov 2026)
   HANDOVER_DONE // a person's work was handed to you
   NOTICE // a notice a manager / admin sent to people (25 Dec 2026)
+  REMINDER // a meeting about to start or a follow-up that is due (31 Dec 2026)
 }
 
 enum NotificationReferenceType {

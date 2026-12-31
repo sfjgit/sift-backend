@@ -7,6 +7,7 @@ import { Router } from "express";
 import { authenticateService, requireServiceScope, runTenantOfStepRun } from "@/middleware/serviceAuth";
 import { svcAudience, svcDue, svcDispatched, svcWebhook } from "@/controller/svcCampaign.controller";
 import { svcQueuedReplies, svcReplyResult, svcResultBody } from "@/controller/replies.controller";
+import { runReminders } from "@/services/reminder.service";
 import { sendLock } from "@/services/sendLock.service";
 import { validate, idParams } from "@/validators/validator";
 import { svcEventBody, svcResultsBody } from "@/validators/svc.validators";
@@ -45,5 +46,10 @@ router.post("/webhooks/:channel", requireServiceScope("campaigns:write"), svcWeb
 // ── answers to replies (the 💬 inbox): n8n takes the queued ones, sends, reports the result
 router.get("/replies/queued", requireServiceScope("campaigns:read"), svcQueuedReplies);
 router.post("/replies/:id/result", requireServiceScope("campaigns:write"), validate.request({ params: idParams, body: svcResultBody }), svcReplyResult);
+
+// ── reminders: Google Cloud Scheduler calls this every few minutes (docs/REMINDERS.md)
+router.post("/reminders/run", requireServiceScope("reminders:run"), async (_req, res) => {
+  res.json({ success: true, data: await runReminders() });
+});
 
 export default router;
