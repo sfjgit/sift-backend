@@ -15,13 +15,15 @@
 //             failed, per WhatsApp message)
 // A campaign belongs to the range by its Campaign Date (else the day it was created), India time. Admins
 // (outreach.read or super admin) see every campaign; others the campaigns they created.
-// Not in sift (CASPA had them): bot clicks / "actual opens" (no bot flag on sift events) and the financial bands
-// (IT expenses, paid-up / authorised capital are not on sift clients).
+//   bands     IT expenses / paid-up / authorised capital of the clients in CASPA's bands (ppBandOf), for those who may
+//             read financials; a figure hidden from the role on the Clients table (Column access) is left out here too
+// Not in sift (CASPA had it): bot clicks / "actual opens" (no bot flag on sift events).
 
 import type { Request, Response } from "express";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import prisma from "@/utils/prisma/client";
+import { hiddenColumnsFor } from "@/controller/columnAccess.controller";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 export const postCampaignQuery = z.object({
@@ -62,6 +64,25 @@ const label = (c: { name: string; campaignNo: string | null }) =>
   c.campaignNo && c.campaignNo !== c.name ? `${c.campaignNo} · ${c.name}` : c.name;
 const nm = (u: { firstName: string; lastName: string | null } | null | undefined) =>
   u ? [u.firstName, u.lastName].filter(Boolean).join(" ") : "";
+
+/** the figures CASPA bands, and the Clients column each one is (what Column access hides) */
+const FIN = [
+  { key: "itBand", label: "IT Expenses", column: "itExpenses" },
+  { key: "paidBand", label: "Paid-up Capital", column: "paidUpCapital" },
+  { key: "authBand", label: "Authorised Capital", column: "authorisedCapital" },
+] as const;
+type FinKey = (typeof FIN)[number]["key"];
+const NO_FIGURE = "Not available";
+const BANDS = ["Below ₹1 Cr", "₹1 – 10 Cr", "₹10 – 100 Cr", "₹100 – 1,000 Cr", "₹1,000 Cr and above", NO_FIGURE];
+/** CASPA ppAmt: "₹440 Cr", "45 L", "1,20,000" → rupees */
+const rupees = (raw: string | null | undefined) => {
+  const t = (raw ?? "").toLowerCase();
+  const mult = /\bcr\b|crore/.test(t) ? 1e7 : /\bl\b|lakh|lac/.test(t) ? 1e5 : /\bk\b/.test(t) ? 1e3 : 1;
+  const m = t.replace(/[₹,]|rs\.?|inr/g, "").match(/-?\d+(\.\d+)?/);
+  return m ? parseFloat(m[0]) * mult : 0;
+};
+/** CASPA ppBandOf */
+const bandOf = (n: number) => (!n ? NO_FIGURE : BANDS[n < 1e7 ? 0 : n < 1e8 ? 1 : n < 1e9 ? 2 : n < 1e10 ? 3 : 4]!);
 
 export const postCampaign = async (req: Request, res: Response) => {
   const q = req.validatedQuery as z.infer<typeof postCampaignQuery>;
@@ -114,7 +135,7 @@ export const postCampaign = async (req: Request, res: Response) => {
           client: {
             select: {
               id: true, name: true, businessUnit: { select: { code: true, name: true } },
-              csr: { select: { caspaCsrCategory: true, latestSpentRs: true, latestFy: true } },
+              csr: { select: { caspaCsrCategory: true, latestSpentRs: true, latestFy: true, itExpenses: true } },
             },
           },
         },
@@ -161,6 +182,31 @@ export const postCampaign = async (req: Request, res: Response) => {
     if (m.spocId) meetBySpoc.set(m.spocId, (meetBySpoc.get(m.spocId) ?? 0) + 1);
   }
 
+  // the clients' financial bands
+  const hidden = req.permissions?.["client_financials.read"] || req.user.isSuperAdmin ? await hiddenColumnsFor("clients", req.user) : null;
+  const fin = hidden ? FIN.filter((f) => !hidden.has(f.column)) : [];
+  const capital = new Map<string, { paid: number; auth: number }>(); // the latest year that has the figure
+  if (fin.some((f) => f.key !== "itBand"))
+    for (const x of await prisma.clientCorporateFinancial.findMany({
+      where: { clientId: { in: [...new Set(recs.map((r) => r.spoc.client.id))] } }, // as the rows below: the SPOC's client today
+      orderBy: { fy: "desc" },
+      select: { clientId: true, paidUpCapitalRs: true, authorisedCapitalRs: true },
+    })) {
+      const c = capital.get(x.clientId) ?? { paid: 0, auth: 0 };
+      c.paid ||= Number(x.paidUpCapitalRs ?? 0);
+      c.auth ||= Number(x.authorisedCapitalRs ?? 0);
+      capital.set(x.clientId, c);
+    }
+  const bandsOf = (cl: { id: string; csr: { itExpenses: string | null } | null }) => {
+    const all: Record<FinKey, () => number> = {
+      itBand: () => rupees(cl.csr?.itExpenses),
+      paidBand: () => capital.get(cl.id)?.paid ?? 0,
+      authBand: () => capital.get(cl.id)?.auth ?? 0,
+    };
+    return Object.fromEntries(fin.map((f) => [f.key, bandOf(all[f.key]())])) as Partial<Record<FinKey, string>>;
+  };
+  const segFin = new Map(fin.map((f) => [f.key, new Map<string, Tot>()]));
+
   // one pass over the recipients
   const T = blank();
   const STAGES = ["FRESH", "FU1", "FU2", "FU3", "FU4", "FU5"] as const;
@@ -174,6 +220,7 @@ export const postCampaign = async (req: Request, res: Response) => {
   type C = {
     id: string; name: string; type: string; state: string; category: string; csrSpent: string; spocs: Set<string>;
     camps: Set<string>; sent: number; del: number; open: number; click: number; rep: number; meet: number; last: Date | null; firstSpoc: string;
+    bands: Partial<Record<FinKey, string>>;
   };
   const clients = new Map<string, C>();
   type S = {
@@ -234,11 +281,17 @@ export const postCampaign = async (req: Request, res: Response) => {
       c = {
         id: cl.id, name: cl.name, type, state, category: cat, csrSpent: fmtRs(cl.csr?.latestSpentRs), spocs: new Set(),
         camps: new Set(), sent: 0, del: 0, open: 0, click: 0, rep: 0, meet: meetByClient.get(cl.id)?.n ?? 0, last: null, firstSpoc: r.spocId,
+        bands: bandsOf(cl),
       };
       clients.set(cl.id, c);
       bump(byType, type);
       bump(byState, state);
       bump(byCat, cat);
+    }
+    for (const [k, m] of segFin) {
+      const t = m.get(c.bands[k]!) ?? blank();
+      addF(t, f);
+      m.set(c.bands[k]!, t);
     }
     c.spocs.add(r.spocId);
     c.camps.add(r.campaignId);
@@ -268,6 +321,7 @@ export const postCampaign = async (req: Request, res: Response) => {
     const n = c.meet;
     if (!n) continue;
     for (const [k, v] of [["type", c.type], ["state", c.state], ["category", c.category]] as const) seg[k].get(v)!.meet += n;
+    for (const [k, m] of segFin) m.get(c.bands[k]!)!.meet += n;
   }
   for (const [sid, n] of meetBySpoc) {
     const sp = spocs.get(sid);
@@ -353,6 +407,17 @@ export const postCampaign = async (req: Request, res: Response) => {
       pre: {
         campaigns: pick.length, recipients: T.target, spocs: seenSpoc.size, clients: clients.size,
         byType: top(byType), byState: top(byState), byCategory: top(byCat), byDesignation: top(byDes),
+        // null: this person may not see the figures
+        financial: fin.length
+          ? {
+              known: [...clients.values()].filter((c) => Object.values(c.bands).some((b) => b !== NO_FIGURE)).length,
+              measures: fin.map((f) => ({ key: f.key, label: f.label })),
+              bands: BANDS.map((label) => ({
+                label,
+                ...Object.fromEntries(fin.map((f) => [f.key, [...clients.values()].filter((c) => c.bands[f.key] === label).length])),
+              })),
+            }
+          : null,
       },
       post: {
         totals: T,
@@ -361,7 +426,9 @@ export const postCampaign = async (req: Request, res: Response) => {
         stages: STAGES.map((s, i) => ({ stage: s === "FRESH" ? "Main" : s, ...stages[i]! })),
         daily: [...daily].sort((a, b) => a[0].localeCompare(b[0])).map(([date, d]) => ({ date, ...d })),
       },
-      segments: { type: segOut(seg.type), state: segOut(seg.state), category: segOut(seg.category), designation: segOut(seg.designation) },
+      segments: { type: segOut(seg.type), state: segOut(seg.state), category: segOut(seg.category), designation: segOut(seg.designation),
+        ...Object.fromEntries([...segFin].map(([k, m]) => [k, BANDS.filter((b) => m.has(b)).map((label) => ({ label, ...m.get(label)! }))])),
+      },
       campaigns: pick.map((c) => ({
         id: c.id, name: campName.get(c.id)!, date: c.campaignDate ? c.campaignDate.toISOString().slice(0, 10) : istDay(c.createdAt),
         category: c.approval?.category ?? "", status: c.status, createdBy: nm(c.createdBy), ...(perCamp.get(c.id) ?? blank()),
@@ -371,7 +438,7 @@ export const postCampaign = async (req: Request, res: Response) => {
         .map((c) => {
           const w = waClient.get(c.id);
           return {
-            id: c.id, name: c.name, type: c.type, state: c.state, category: c.category, csrSpent: c.csrSpent,
+            id: c.id, name: c.name, type: c.type, state: c.state, category: c.category, csrSpent: c.csrSpent, ...c.bands,
             spocsTargeted: c.spocs.size, campaigns: c.camps.size, sent: c.sent, del: c.del, open: c.open, click: c.click, rep: c.rep, meet: c.meet,
             last: c.last ? istDay(c.last) : null, firstSpoc: c.firstSpoc,
             waSpocs: w?.spocs.size ?? 0, waSent: w?.sent ?? 0, waRep: w?.rep ?? 0,

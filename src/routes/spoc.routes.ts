@@ -74,6 +74,7 @@ import {
   updateSpocContact,
   mergeSpoc,
 } from "@/controller/spoc.controller";
+import { clientCins, clientCinsBody } from "@/controller/rosterColumns.controller";
 import { waGate } from "@/services/waRules.service";
 
 const router = Router();
@@ -83,6 +84,7 @@ router.use(authenticateUser);
 
 router.get("/", read, validate.query(listSpocsQuery), listSpocs);
 router.post("/row-extras", read, validate.body(spocRowExtrasBody), spocRowExtras);
+router.post("/client-cins", read, validate.body(clientCinsBody), clientCins);
 router.post("/client-campaign-counts", read, validate.body(campaignCountsBody), clientCampaignCounts);
 router.get("/stats", read, validate.query(listSpocsQuery), spocStats);
 // CASPA "Summary": the filtered SPOC slice grouped by client (+ its CSV export)

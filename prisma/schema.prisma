@@ -2423,39 +2423,41 @@ model ClientCsr {
 
 /// government body (B2G) — tier, type, administrative parent, nodal ministry, procurement
 model ClientGovt {
-  id              String     @id @default(uuid())
-  clientId        String     @unique
-  client          Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
-  level           GovtLevel?
+  id                 String     @id @default(uuid())
+  clientId           String     @unique
+  client             Client     @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  level              GovtLevel?
   /// GOVT_ORG_TYPE lookup: Ministry, Central dept, CPSU, State dept, SPSU, State mission, SSC, District admin, ULB …
-  orgTypeId       String?
-  orgType         Lookup?    @relation("GovtOrgType", fields: [orgTypeId], references: [id])
+  orgTypeId          String?
+  orgType            Lookup?    @relation("GovtOrgType", fields: [orgTypeId], references: [id])
   /// administrative parent body (a ministry / state department in the CRM)
-  parentClientId  String?
-  parent          Client?    @relation("GovtParent", fields: [parentClientId], references: [id])
+  parentClientId     String?
+  parent             Client?    @relation("GovtParent", fields: [parentClientId], references: [id])
   /// functional mapping — not the ownership chain
-  nodalMinistryId String?
-  nodalMinistry   Client?    @relation("GovtNodalMinistry", fields: [nodalMinistryId], references: [id])
+  nodalMinistryId    String?
+  nodalMinistry      Client?    @relation("GovtNodalMinistry", fields: [nodalMinistryId], references: [id])
   /// names as recorded, while the body isn't in the CRM itself
-  ministryName    String?
-  departmentName  String?
+  ministryName       String?
+  departmentName     String?
+  /// CASPA tbl_b2g_data.dep_category: Skilling, SPSU or CPSU
+  departmentCategory String?
   /// the state's skilling body (skill mission / SSDM) this body works with
-  stateSkillBody  String?
-  sector          String?
+  stateSkillBody     String?
+  sector             String?
   /// DTE, DVET, SKILL_MISSION, HIGHER_ED, SCHOOL_ED, INDUSTRY
-  skillFamily     String?
-  isNational      Boolean?
+  skillFamily        String?
+  isNational         Boolean?
   /// Scheme / Mission / Programme / Portal …
-  schemeType      String?
-  estimatedBudget String?
-  tenderPortal    String?
-  tenderAuthority String?
+  schemeType         String?
+  estimatedBudget    String?
+  tenderPortal       String?
+  tenderAuthority    String?
   /// H / M / L
-  priority        String?
-  digitalMaturity String?
-  updatedById     String?
-  createdAt       DateTime   @default(now())
-  updatedAt       DateTime   @updatedAt
+  priority           String?
+  digitalMaturity    String?
+  updatedById        String?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
 
   @@index([level])
   @@index([orgTypeId])

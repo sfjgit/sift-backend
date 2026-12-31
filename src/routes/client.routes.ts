@@ -20,7 +20,6 @@ import {
   taskParams,
   interactionBody,
   clientStatusBody,
-  createClientBody,
   createLocationBody,
   createCsrProgramBody,
   csrProgramParams,
@@ -35,7 +34,6 @@ import {
   technologyParams,
   saveCorporateFinancialBody,
   saveCsrFinancialBody,
-  updateClientBody,
   updateLocationBody,
   uploadDocumentBody,
 } from "@/validators/client.validators";
@@ -79,6 +77,8 @@ import {
 } from "@/controller/website.controller";
 import { singleFile } from "@/middleware/upload";
 import { bulkAssignClients, listClientAssignments, setClientAssignments } from "@/controller/clientAssignment.controller";
+import { lineSalesBody, listLineSales, saveLineSales } from "@/controller/lineSales.controller";
+import { createClientFullBody, updateClientFullBody } from "@/validators/clientGovt.validators";
 
 import {
   listClientTasks,
@@ -113,7 +113,7 @@ router.get("/", read, validate.query(listClientsQuery), listClients);
 router.get("/stats", read, validate.query(listClientsQuery), clientStats);
 // one column's values with client counts (the column-header filters); same filters as the list
 router.get("/facets", read, validate.query(clientFacetsQuery), clientFacets);
-router.post("/", authorize("clients.create"), validate.body(createClientBody), createClient);
+router.post("/", authorize("clients.create"), validate.body(createClientFullBody), createClient);
 
 // bulk — before /:id so "bulk-status" isn't read as an id
 router.patch(
@@ -124,6 +124,8 @@ router.patch(
 );
 
 router.post("/assign", authorize("clients.assign"), validate.body(bulkAssignBody), bulkAssignClients);
+// the KaaS / TaaS salespeople of B2B clients (CASPA assign_kaas / assign_taas)
+router.post("/line-sales", authorize("clients.assign"), validate.body(lineSalesBody), saveLineSales);
 // the 3D office map — before /:id so "map" isn't read as an id
 router.get("/map", read, getClientMap);
 // CASPA program_clients: CSR-list clients with / without Skilling or Placement (CSV for admins)
@@ -152,6 +154,7 @@ router.get("/:id", read, validate.params(idParams), getClientById);
 // my key-account star — a personal mark, so seeing the client is enough
 router.post("/:id/key-account", read, validate.params(idParams), toggleClientKeyAccount);
 router.get("/:id/assignments", read, validate.params(idParams), listClientAssignments);
+router.get("/:id/line-sales", read, validate.params(idParams), listLineSales);
 // CASPA client_campaigns / client_wa: every email + WhatsApp campaign that reached this client's SPOCs
 router.get("/:id/campaigns", authorize("spocs.read"), validate.params(idParams), clientCampaigns);
 // the same for the dashboard's pop-ups, planned mails too, and the WhatsApp messages one by one
@@ -168,7 +171,7 @@ router.put(
 router.patch(
   "/:id",
   authorize("clients.update"),
-  validate.request({ params: idParams, body: updateClientBody }),
+  validate.request({ params: idParams, body: updateClientFullBody }),
   updateClient,
 );
 router.patch(

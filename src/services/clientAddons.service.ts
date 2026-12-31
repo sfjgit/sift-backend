@@ -47,7 +47,7 @@ export const ADDON_SELECT = {
   govt: {
     select: {
       level: true, orgType: { select: LOOKUP }, parent: { select: REF }, nodalMinistry: { select: REF },
-      ministryName: true, departmentName: true, stateSkillBody: true, sector: true, skillFamily: true,
+      ministryName: true, departmentName: true, departmentCategory: true, stateSkillBody: true, sector: true, skillFamily: true,
       isNational: true, schemeType: true, estimatedBudget: true, tenderPortal: true, tenderAuthority: true,
       priority: true, digitalMaturity: true, updatedAt: true,
     },
@@ -96,7 +96,7 @@ export const COMPANY_KEYS = [
 ] as const;
 export const CSR_KEYS = ["csrRoleId", "csrEligible", "foundationName", "foundationWebsite"] as const;
 export const GOVT_KEYS = [
-  "level", "orgTypeId", "parentClientId", "nodalMinistryId", "ministryName", "departmentName", "stateSkillBody", "sector",
+  "level", "orgTypeId", "parentClientId", "nodalMinistryId", "ministryName", "departmentName", "departmentCategory", "stateSkillBody", "sector",
   "skillFamily", "isNational", "schemeType", "estimatedBudget", "tenderPortal", "tenderAuthority", "priority", "digitalMaturity",
 ] as const;
 

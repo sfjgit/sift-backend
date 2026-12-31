@@ -15,7 +15,8 @@
 // who sees only themselves gets CASPA's non-admin view (their own SPOCs, their own row).
 //   s.type (CSR = "Enterprise" / B2I / B2G) → the SPOC's business unit (B2B / B2I / B2G)
 //   acred_type / tbl_b2g_data.category  → ClientInstitution.accreditations / client category
-// Not carried over: B2G "Department Category" (dep_category has no field in sift), the
+//   tbl_b2g_data.dep_category           → ClientGovt.departmentCategory (B2G "Department Category")
+// Not carried over: the
 // "last working date ≥ 1 Nov 2025" rule for inactive staff (sift keeps no last working date), and the
 // "file uploaded" condition on Proposal Submitted (meeting files were not migrated, so the status alone counts).
 
@@ -74,6 +75,7 @@ export const salesReviewQuery = z.object({
   ccat: list,
   type: z.enum(["B2B", "B2I", "B2G"]).optional(), // CASPA's "BU" pick
   acred: list, // B2I accreditation
+  dep: list, // B2G department category (Skilling / SPSU / CPSU)
   // drill
   what: z.enum(["status", "meetings", "card"]).optional(),
   person: z.string().max(60).optional(), // user id, or empty = everyone in the report
@@ -129,6 +131,8 @@ function clientSql(q: Q): Prisma.Sql[] {
   if (q.ccat.length) f.push(Prisma.sql`co."categoryId" = ANY(${q.ccat})`);
   if (q.type === "B2I" && q.acred.length)
     f.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientInstitution" i WHERE i."clientId" = c.id AND i.accreditations && ${q.acred})`);
+  if (q.type === "B2G" && q.dep.length)
+    f.push(Prisma.sql`EXISTS (SELECT 1 FROM "ClientGovt" g WHERE g."clientId" = c.id AND g."departmentCategory" = ANY(${q.dep}))`);
   return f;
 }
 
@@ -186,7 +190,7 @@ export const salesReview = async (req: Request, res: Response) => {
   const p = await people(req, q);
   const conn = Prisma.sql`b.cc = true AND ${period(q, "b.cat")}`;
 
-  const [statusRows, meetRows, cardRows, salesOpts, mgrOpts, stOpts, catOpts, acredOpts] = await Promise.all([
+  const [statusRows, meetRows, cardRows, salesOpts, mgrOpts, stOpts, catOpts, acredOpts, depOpts] = await Promise.all([
     prisma.$queryRaw<{ pid: string; k: string; n: bigint }[]>`
       WITH b AS (${spocsSql(req, q, p)}),
         g AS (SELECT b.persons, b.st, count(*) n, count(*) FILTER (WHERE ${conn}) conn FROM b GROUP BY 1, 2)
@@ -231,6 +235,9 @@ export const salesReview = async (req: Request, res: Response) => {
       GROUP BY l.id, l.label ORDER BY l.label`,
     prisma.$queryRaw<{ a: string }[]>`
       SELECT DISTINCT unnest(accreditations) a FROM "ClientInstitution" WHERE "tenantId" = ${req.user.tenantId} ORDER BY 1`,
+    prisma.$queryRaw<{ d: string }[]>`
+      SELECT DISTINCT g."departmentCategory" d FROM "ClientGovt" g JOIN "Client" c ON c.id = g."clientId"
+      WHERE c."tenantId" = ${req.user.tenantId} AND c."deletedAt" IS NULL AND g."departmentCategory" IS NOT NULL ORDER BY 1`,
   ]);
 
   // pivot, one row per person (CASPA $pivot); all-zero rows dropped, your own row kept if you see only yourself
@@ -299,6 +306,7 @@ export const salesReview = async (req: Request, res: Response) => {
         salesStatus: stOpts,
         clientCategory: catOpts,
         accreditation: acredOpts.map((x) => x.a),
+        departmentCategory: depOpts.map((x) => x.d),
       },
     },
   });
